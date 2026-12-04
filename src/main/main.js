@@ -175,7 +175,7 @@ function refreshOverlay() {
 }
 
 function weatherWidget() {
-  return config.get().widgets.find(w => w.type === 'weather');
+  return config.get().widgets.find(w => w.type === 'weather' || w.type === 'forecast');
 }
 
 function round2(v) { return Math.round(v * 100) / 100; }
@@ -461,7 +461,10 @@ function createFolderWindow(widget) {
   const dir = INTER_RENDERER[widget.type] || 'folder';
   win.loadFile(RENDERER(path.join(dir, 'index.html')), { query: { wid: widget.id } });
   win.once('ready-to-show', () => {
-    if (!editMode) {
+    if (win.isDestroyed()) return;
+    const hideIdle = widget.type === 'nowplaying' && (widget.options || {}).hideWhenStopped
+      && !((media.getLatest() || {}).title);
+    if (!editMode && !widgetsHidden && !hideIdle) {
       win.showInactive();
       placeFolder(widget.id);
     }
@@ -585,11 +588,18 @@ function syncFolders() {
       createFolderWindow(w);
     } else {
       const win = folderWins.get(w.id);
+      if (!win || win.isDestroyed()) {
+        folderWins.delete(w.id);
+        placedKey.delete(w.id);
+        placeGen.delete(w.id);
+        createFolderWindow(w);
+        continue;
+      }
       win.webContents.send('fw', w);
       // 「停止中は隠す」設定の再生中ウィジェットは、何も鳴っていなければ窓ごと隠す
       const hideIdle = w.type === 'nowplaying' && (w.options || {}).hideWhenStopped
         && !((media.getLatest() || {}).title);
-      if (editMode || hideIdle) {
+      if (editMode || widgetsHidden || hideIdle) {
         win.hide();
       } else {
         if (!win.isVisible()) win.showInactive();
@@ -722,7 +732,7 @@ function openSettings() {
     frame: false, show: false,
     // Mica のときは、システムが描く材質が見えるように窓の地を透明にしておく。
     // 使わないときは明暗にあわせた不透明色 (読み込み中の一瞬だけ見える色)
-    backgroundColor: mica ? '#00000000' : (config.get().settings.uiTheme === 'dark' ? '#12160f' : '#eef2f0'),
+    backgroundColor: mica ? '#00000000' : (config.get().settings.uiTheme === 'dark' ? '#14161A' : '#EEEFF1'),
     ...(mica ? { backgroundMaterial: 'mica' } : {}),
     icon: path.join(ASSETS, 'icon.png'),
     webPreferences: {
@@ -749,6 +759,7 @@ function openSettings() {
     settingsWin.loadFile(RENDERER(path.join('settings', 'index.html')), { query });
   }
   settingsWin.once('ready-to-show', () => {
+    if (!settingsWin || settingsWin.isDestroyed()) return;
     positionSettingsOnPrimary();
     settingsWin.show();
   });
@@ -846,31 +857,135 @@ function schtasks(args) {
   }
 }
 
-function taskAutostartEnabled() {
-  return schtasks(['/query', '/tn', AUTOSTART_TASK]) !== null;
+function xmlEsc(s) {
+  return String(s || '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
 }
 
-function getAutostart() {
+function currentUserId() {
+  const user = process.env.USERNAME || '';
+  if (!user) return '';
+  return process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+}
+
+// バッテリー駆動時停止と 72 時間実行打ち切りを防ぎ、空白パスでも確実に動くタスク XML を生成する
+function buildAutostartTaskXml(exePath, userId) {
+  const u = userId ? `<UserId>${xmlEsc(userId)}</UserId>` : '';
+  return [
+    '<?xml version="1.0" encoding="UTF-16"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    '  <Triggers>',
+    '    <LogonTrigger>',
+    '      <Enabled>true</Enabled>',
+    u ? `      ${u}` : '',
+    '    </LogonTrigger>',
+    '  </Triggers>',
+    '  <Principals>',
+    '    <Principal id="Author">',
+    u ? `      ${u}` : '',
+    '      <LogonType>InteractiveToken</LogonType>',
+    '      <RunLevel>LeastPrivilege</RunLevel>',
+    '    </Principal>',
+    '  </Principals>',
+    '  <Settings>',
+    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <AllowHardTerminate>false</AllowHardTerminate>',
+    '    <StartWhenAvailable>true</StartWhenAvailable>',
+    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>',
+    '    <AllowStartOnDemand>true</AllowStartOnDemand>',
+    '    <Enabled>true</Enabled>',
+    '    <Hidden>false</Hidden>',
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
+    '    <Priority>7</Priority>',
+    '  </Settings>',
+    '  <Actions Context="Author">',
+    '    <Exec>',
+    `      <Command>${xmlEsc(exePath)}</Command>`,
+    '      <Arguments>--autostart</Arguments>',
+    '    </Exec>',
+    '  </Actions>',
+    '</Task>',
+  ].filter(Boolean).join('\r\n');
+}
+
+function unescapeXml(s) {
+  return String(s || '').replace(/&(amp|lt|gt|quot|#39|apos);/g, (_, k) => ({
+    amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'",
+  }[k]));
+}
+
+function taskAutostartState() {
+  const xml = schtasks(['/query', '/tn', AUTOSTART_TASK, '/xml']);
+  if (!xml) return { exists: false, enabled: false, exeMatches: false, modern: false };
+  const enabled = !/<Enabled>\s*false\s*<\/Enabled>/i.test(xml);
+  const cmdM = /<Command>([\s\S]*?)<\/Command>/i.exec(xml);
+  const cmd = cmdM ? unescapeXml(cmdM[1]).trim().replace(/^"|"$/g, '') : '';
+  const exeMatches = cmd.toLowerCase() === autostartExePath().toLowerCase();
+  const modern = /<ExecutionTimeLimit>\s*PT0S\s*<\/ExecutionTimeLimit>/i.test(xml)
+    && /<DisallowStartIfOnBatteries>\s*false\s*<\/DisallowStartIfOnBatteries>/i.test(xml);
+  return { exists: true, enabled, exeMatches, modern };
+}
+
+function taskAutostartEnabled() {
+  const st = taskAutostartState();
+  return st.exists && st.enabled;
+}
+
+let autostartCache = null;
+let autostartCacheAt = 0;
+
+function getAutostart(forceRefresh = false) {
   if (!app.isPackaged) return { enabled: false, supported: false };
+  if (!forceRefresh && autostartCache && (Date.now() - autostartCacheAt < 30000)) {
+    return autostartCache;
+  }
   // 旧方式 (レジストリ) がまだ残っている人にも、切り替えるまでは正しい状態を見せる
   const legacy = app.getLoginItemSettings({ path: autostartExePath(), args: ['--autostart'] }).openAtLogin;
-  return { enabled: taskAutostartEnabled() || legacy, supported: true };
+  const res = { enabled: taskAutostartEnabled() || legacy, supported: true };
+  autostartCache = res;
+  autostartCacheAt = Date.now();
+  return res;
 }
 
 function setAutostart(enabled) {
-  if (!app.isPackaged) return getAutostart();
+  if (!app.isPackaged) return getAutostart(true);
   // 新旧どちらの方式も一度きれいにしてから、必要な方だけ作り直す
   app.setLoginItemSettings({ openAtLogin: false, path: autostartExePath(), args: ['--autostart'] });
+  app.setLoginItemSettings({ openAtLogin: false });
   schtasks(['/delete', '/tn', AUTOSTART_TASK, '/f']);
   if (enabled) {
-    schtasks([
-      '/create', '/tn', AUTOSTART_TASK,
-      '/tr', `"${autostartExePath()}" --autostart`,
-      '/sc', 'onlogon', '/rl', 'limited', '/f',
-    ]);
+    let created = false;
+    const fs = require('fs');
+    const os = require('os');
+    const tmpXml = path.join(os.tmpdir(), `aw-task-${process.pid}-${Date.now()}.xml`);
+    try {
+      const xml = '\ufeff' + buildAutostartTaskXml(autostartExePath(), currentUserId());
+      fs.writeFileSync(tmpXml, xml, 'utf16le');
+      created = schtasks(['/create', '/tn', AUTOSTART_TASK, '/xml', tmpXml, '/f']) !== null;
+    } catch (_) {
+      created = false;
+    } finally {
+      try { fs.unlinkSync(tmpXml); } catch (_) {}
+    }
+    if (!created) {
+      created = schtasks([
+        '/create', '/tn', AUTOSTART_TASK,
+        '/tr', `"${autostartExePath()}" --autostart`,
+        '/sc', 'onlogon', '/rl', 'limited', '/f',
+      ]) !== null;
+    }
+    if (!created) {
+      // タスクスケジューラへの登録が拒否された環境では Run キーへフォールバックし、設定消失を防ぐ
+      app.setLoginItemSettings({ openAtLogin: true, path: autostartExePath(), args: ['--autostart'] });
+    }
   }
-  if (tray && tray.rebuild) tray.rebuild();
-  return getAutostart();
+  autostartCache = null;
+  const st = getAutostart(true);
+  try { if (tray && tray.rebuild) tray.rebuild(); } catch (_) {}
+  return st;
 }
 
 // ---------------------------------------------------------------- サービス同期 (天気 / HW モニタ / 省電力)
@@ -984,8 +1099,8 @@ function syncServices() {
   // 視差効果 (オプトイン時のみ 15Hz でカーソルを配信。heartbeat 集約の例外)
   syncParallax(wallpapersAll.some(w => w && w.parallax));
 
-  // 通常時のアイコン表示設定を反映 (編集中は編集モード側が制御する)
-  if (!editMode) {
+  // 通常時のアイコン表示設定を反映 (編集中・オーバーレイ表示中はそれぞれの側が制御する)
+  if (!editMode && !overlayVisible()) {
     attach.setDesktopIconsVisible(c.settings.showDesktopIcons !== false);
   }
 
@@ -1196,23 +1311,38 @@ function repairAll() {
 }
 
 // ---------------------------------------------------------------- 終了
-function quitApp() {
-  try {
-    // アイコンを隠したまま終了すると復帰手段がなくなるので必ず戻す
-    attach.setDesktopIconsVisible(true);
-    hotkeys.dispose();
-    heartbeat.unregister('watchdog');
-    fullscreen.stop();
-    media.stop();
-    audio.stop();
-    for (const win of [...wallWins.values(), ...folderWins.values()]) {
-      if (!win.isDestroyed()) {
-        try { attach.detach(getHwnd(win)); } catch (_) {}
-        try { win.destroy(); } catch (_) {}
-      }
+let cleanedUp = false;
+function cleanupOnExit() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  try { config.flushSave(); } catch (_) {}
+  // アイコンを隠したまま終了すると復帰手段がなくなるので必ず戻す
+  try { attach.setDesktopIconsVisible(true); } catch (_) {}
+  try { hotkeys.dispose(); } catch (_) {}
+  try { heartbeat.unregister('watchdog'); } catch (_) {}
+  try { syncParallax(false); } catch (_) {}
+  try { fullscreen.stop(); } catch (_) {}
+  try { media.stop(); } catch (_) {}
+  try { audio.stop(); } catch (_) {}
+  for (const win of [...wallWins.values(), ...folderWins.values()]) {
+    if (!win.isDestroyed()) {
+      try { attach.detach(getHwnd(win)); } catch (_) {}
+      try { win.destroy(); } catch (_) {}
     }
-  } catch (_) {}
-  try { tray && tray.destroy(); } catch (_) {}
+  }
+  for (const win of [...overlayWins.values()]) {
+    if (!win.isDestroyed()) {
+      try { win.destroy(); } catch (_) {}
+    }
+  }
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    try { settingsWin.destroy(); } catch (_) {}
+  }
+}
+
+function quitApp() {
+  cleanupOnExit();
+  try { if (tray && !tray.isDestroyed()) tray.destroy(); } catch (_) {}
   app.exit(0);
 }
 
@@ -1293,7 +1423,7 @@ function unifyModes(c) {
   // 両方立っていると手動オンが常に勝ち、条件を変えても何も起きず
   // 「条件が効かない」ようにしか見えない。条件がある方を残す
   for (const l of (c.settings.iconLayouts || [])) {
-    if (l.trigger && l.on) l.on = false;
+    if (l && l.trigger && l.on) l.on = false;
   }
 
   // 「常に効かせる」は同時に 1 つだけ。以前は壁紙・ウィジェットを持つモードどうしでしか
@@ -1304,7 +1434,7 @@ function unifyModes(c) {
   {
     let kept = false;
     for (const l of (c.settings.iconLayouts || [])) {
-      if (l.on !== true) continue;
+      if (!l || l.on !== true) continue;
       if (kept) l.on = false; else kept = true;
     }
   }
@@ -1349,15 +1479,35 @@ function onReady() {
   migrateModes();
 
   // 一度だけ: 旧方式 (レジストリ) で自動起動が有効な人を、遅延の対象にならない
-  // タスクスケジューラ方式へ黙って移行する。壁紙が出たあとまで遅らせて、
-  // 起動そのものを (直そうとしている自動起動の遅さで) 逆に遅くしないようにする
+  // タスクスケジューラ方式へ黙って移行する。また、既存タスクのパスずれ・旧制限 (バッテリー停止/72h終了) も修復する。
   if (app.isPackaged) {
     setTimeout(() => {
-      if (config.get().settings.autostartMigrated) return;
-      config.update(c => { c.settings.autostartMigrated = true; });
-      const legacy = app.getLoginItemSettings({ path: autostartExePath(), args: ['--autostart'] }).openAtLogin;
-      if (legacy && !taskAutostartEnabled()) setAutostart(true);
+      try {
+        const ts = taskAutostartState();
+        const legacy = app.getLoginItemSettings({ path: autostartExePath(), args: ['--autostart'] }).openAtLogin;
+        if (!config.get().settings.autostartMigrated && legacy && !ts.exists) {
+          const r = setAutostart(true);
+          if (r && r.enabled) config.update(c => { c.settings.autostartMigrated = true; });
+        } else if (ts.exists && ts.enabled && (!ts.exeMatches || !ts.modern)) {
+          setAutostart(true);
+        }
+      } catch (_) {}
     }, 4000);
+  }
+
+  // 自動起動時は Explorer やマルチモニタの認識完了前に起動することがあるため、不調時のみ修復する
+  if (IS_AUTOSTART) {
+    const checkAutostartHealth = () => {
+      if (editMode) return;
+      try {
+        const curPairs = monitors.pair(screen);
+        const need = curPairs.length !== displayPairs.length
+          || [...wallWins.values()].some(win => win.isDestroyed() || !attach.isWindowAlive(getHwnd(win)) || !attach.isParentAlive(getHwnd(win)));
+        if (need) repairAll();
+      } catch (_) {}
+    };
+    setTimeout(checkAutostartHealth, 4000);
+    setTimeout(checkAutostartHealth, 10000);
   }
 
   // 既存ウィジェットに、再起動でも変わらないモニタの鍵を覚えさせる。
@@ -1788,6 +1938,53 @@ function onReady() {
           setModeOn('編集中モード', false);   // 後始末
           chk('後始末で窓も戻る', folderWins.has('w3'), [...folderWins.keys()]);
         }
+
+        // 18. モード排他 / 並び替え重複 / version欠落v2マイグレーション / 自動起動XML
+        {
+          setModeOn('壁紙モードA', true);
+          const beforeTrig = config.get().settings.iconLayouts.find(l => l.name === '壁紙モードA');
+          chk('18a: 手動オンになる', !!(beforeTrig && beforeTrig.on === true));
+          setModeTrigger('壁紙モードA', { type: 'battery' });
+          const afterTrig = config.get().settings.iconLayouts.find(l => l.name === '壁紙モードA');
+          chk('18b: icons:setTrigger で条件を付けると手動 on が落ちる',
+            !!(afterTrig && afterTrig.on === false && afterTrig.trigger && afterTrig.trigger.type === 'battery'), afterTrig);
+          setModeTrigger('壁紙モードA', null);
+
+          config.update(c => {
+            c.settings.currentIconMode = '壁紙モードA';
+            c.settings.appliedIconHidden = ['dummy'];
+          });
+          setModeOn('壁紙モードA', true);
+          setModeOn('壁紙モードA', false);
+          chk('18c: setModeOn(false) で currentIconMode と appliedIconHidden がクリアされる',
+            config.get().settings.currentIconMode === '' && (config.get().settings.appliedIconHidden || []).length === 0,
+            { cur: config.get().settings.currentIconMode, hid: config.get().settings.appliedIconHidden });
+
+          const countBefore = (config.get().settings.iconLayouts || []).length;
+          ipcReorder(['壁紙モードA', '壁紙モードA', '壁紙モードB']);
+          const afterNames = (config.get().settings.iconLayouts || []).map(l => l.name);
+          chk('18d: ipcReorder に重複名を渡しても増殖しない',
+            afterNames.length === countBefore && afterNames.filter(n => n === '壁紙モードA').length === 1,
+            { countBefore, afterNames });
+
+          const mig = config.migrate({
+            wallpapers: { default: { type: 'preset', value: 'sakura' }, byDisplay: {} },
+            widgets: [],
+            settings: {},
+          });
+          chk('18e: version 欠落の v2 設定でも壁紙が保持される',
+            !!(mig && mig.wallpapers && mig.wallpapers.default && mig.wallpapers.default.value === 'sakura'), mig);
+
+          const taskXml = buildAutostartTaskXml('C:\\Program Files\\Aero & Co\\AeroWidget.exe', 'PC\\User');
+          chk('18f: 自動起動XMLのコマンドがエスケープされ、バッテリー/時間制限が無効になっている',
+            taskXml.includes('<Command>C:\\Program Files\\Aero &amp; Co\\AeroWidget.exe</Command>')
+            && taskXml.includes('<Arguments>--autostart</Arguments>')
+            && taskXml.includes('<RunLevel>LeastPrivilege</RunLevel>')
+            && taskXml.includes('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>')
+            && taskXml.includes('<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>')
+            && taskXml.includes('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>'),
+            taskXml);
+        }
       } catch (err) {
         stFail++;
         console.log('SELFTEST FAIL: 例外 :: ' + (err && err.stack || err));
@@ -1823,12 +2020,7 @@ function onReady() {
 
 app.on('window-all-closed', () => { /* トレイ常駐のため終了しない */ });
 app.on('before-quit', () => {
-  try {
-    attach.setDesktopIconsVisible(true);
-    for (const win of [...wallWins.values(), ...folderWins.values()]) {
-      if (!win.isDestroyed()) attach.detach(getHwnd(win));
-    }
-  } catch (_) {}
+  cleanupOnExit();
 });
 
 // ---------------------------------------------------------------- IPC
@@ -1869,7 +2061,7 @@ ipcMain.handle('ui:setMica', (e, on) => {
     try {
       win.setBackgroundMaterial(on ? 'mica' : 'none');
       win.setBackgroundColor(on ? '#00000000'
-        : (config.get().settings.uiTheme === 'dark' ? '#12160f' : '#eef2f0'));
+        : (config.get().settings.uiTheme === 'dark' ? '#14161A' : '#EEEFF1'));
       win.webContents.send('mica', { on: !!on });
     } catch (_) { /* 効かない環境なら見た目が変わらないだけ */ }
   }
@@ -1877,11 +2069,15 @@ ipcMain.handle('ui:setMica', (e, on) => {
 });
 
 ipcMain.handle('custompreset:save', (e, value) => config.update(c => {
-  c.settings.customPresets = [value, ...c.settings.customPresets].slice(0, 12);
+  const prev = Array.isArray(c.settings.customPresets) ? c.settings.customPresets : [];
+  c.settings.customPresets = [value, ...prev].slice(0, 24);
 }));
 
 ipcMain.handle('custompreset:remove', (e, i) => config.update(c => {
-  c.settings.customPresets.splice(i, 1);
+  if (!Array.isArray(c.settings.customPresets)) return;
+  if (Number.isInteger(i) && i >= 0 && i < c.settings.customPresets.length) {
+    c.settings.customPresets.splice(i, 1);
+  }
 }));
 
 function addWidget(type) {
@@ -2043,7 +2239,10 @@ ipcMain.handle('icon:forUrl', async (e, u) => {
     const origin = new URL(u).origin;
     out = await fetchIcon(origin + '/favicon.ico') || await fetchIcon(origin + '/favicon.png');
   } catch (_) { out = null; }
-  urlIconCache.set(u, out);
+  if (out) {
+    if (urlIconCache.size >= 500) urlIconCache.delete(urlIconCache.keys().next().value);
+    urlIconCache.set(u, out);
+  }
   return out;
 });
 
@@ -2124,13 +2323,16 @@ ipcMain.on('folder:launch', (e, id, p) => {
 });
 
 ipcMain.handle('folder:state', (e, id) => {
-  const w = config.get().widgets.find(x => x.id === id);
+  const c = config.get();
+  const w = c.widgets.find(x => x.id === id);
   return {
     widget: w || null,
-    fontsCss: gfonts.cssFor(config.get().settings.googleFonts),
+    fontsCss: gfonts.cssFor(c.settings.googleFonts),
     audio: audio.getLatest(),
     media: media.getLatest(),
     osLocale: app.getLocale() || 'ja',
+    language: (c.settings || {}).language || 'auto',
+    brand: brand.NAME,
   };
 });
 
@@ -2187,7 +2389,7 @@ ipcMain.handle('gfont:remove', (e, family) => {
 
 ipcMain.handle('fonts:css', () => gfonts.cssFor(config.get().settings.googleFonts));
 
-ipcMain.handle('autostart:get', () => getAutostart());
+ipcMain.handle('autostart:get', () => getAutostart(true));
 ipcMain.handle('autostart:set', (e, v) => setAutostart(!!v));
 
 ipcMain.handle('edit:enter', () => enterEditMode());
@@ -2294,14 +2496,20 @@ ipcMain.on('inter:save', (e, id, options) => {
         text: String((it && it.text) || '').slice(0, 300),
         done: !!(it && it.done),
       }));
-    } else {
-      patch[k] = options[k];
+    } else if (k === 'text') {
+      if (typeof options.text === 'string') patch.text = options.text;
+    } else if (k === 'doneCount') {
+      const n = Number(options.doneCount);
+      if (Number.isFinite(n) && n >= 0) patch.doneCount = Math.floor(n);
     }
   }
   if (Object.keys(patch).length) {
     config.update(c => {
       const t = c.widgets.find(x => x.id === id);
-      if (t) Object.assign(t.options, patch);
+      if (t) {
+        if (!t.options) t.options = {};
+        Object.assign(t.options, patch);
+      }
     });
   }
 });
@@ -2419,7 +2627,12 @@ ipcMain.handle('layout:overwrite', (e, i) => {
 });
 
 ipcMain.handle('layout:remove', (e, i) => {
-  config.update(c => { (c.settings.layouts || []).splice(i, 1); });
+  config.update(c => {
+    if (!Array.isArray(c.settings.layouts)) return;
+    if (Number.isInteger(i) && i >= 0 && i < c.settings.layouts.length) {
+      c.settings.layouts.splice(i, 1);
+    }
+  });
   return config.get().settings.layouts;
 });
 
@@ -2447,6 +2660,13 @@ const ICON_BACKUP_NAME = overlay.ICON_BACKUP_NAME;
 // 呼び戻すときの帰り先にする。隠したまま保存を繰り返しても失われない。
 let lastDisplayChangeAt = 0;   // モニタ構成が最後に変わった時刻 (直後の記録を止める)
 
+function activeHiddenIcons(st) {
+  if (!st || !st.currentIconMode) return [];
+  if (Array.isArray(st.appliedIconHidden)) return st.appliedIconHidden;
+  const mode = (st.iconLayouts || []).find(l => l.name === st.currentIconMode);
+  return (mode && mode.hidden) || [];
+}
+
 function rememberHome() {
   // モニタ構成が変わった直後は、Windows が画面外のアイコンを適当な場所へ
   // 引き戻していることがある。その混乱中の位置を「元の場所」として
@@ -2456,8 +2676,14 @@ function rememberHome() {
   if (!vis || !vis.length) return;
   const o = icons.origin();
   config.update(cfg => {
+    const curHidden = new Set(activeHiddenIcons(cfg.settings));
     const home = { ...(cfg.settings.iconHome || {}) };
-    for (const i of vis) home[i.name] = { x: i.x, y: i.y, ox: o.x, oy: o.y };
+    for (const i of vis) {
+      // 適用中のモードで隠しているはずのアイコンが表に見えている場合、
+      // 既存の正常な帰り先を上書きしない
+      if (curHidden.has(i.name) && home[i.name]) continue;
+      home[i.name] = { x: i.x, y: i.y, ox: o.x, oy: o.y };
+    }
     cfg.settings.iconHome = home;
   });
 }
@@ -2480,7 +2706,7 @@ function saveIconSnapshot(name, hidden) {
   rememberHome();                        // 見えているものの住所を控えておく
   const now = icons.list();
   if (!now || !now.length) return { ok: false, msg: 'デスクトップアイコンを読み取れませんでした' };
-  const clean = String(name || '').slice(0, 40) || `アイコン配置 ${new Date().toLocaleString('ja-JP')}`;
+  const clean = String(name || '').trim().slice(0, 40) || `アイコン配置 ${new Date().toLocaleString('ja-JP')}`;
   // 自動退避は「いま隠れている名前」も控える。戻すときに同じものを隠し直すため
   const hide = clean === ICON_BACKUP_NAME
     ? (icons.strandedNames() || [])
@@ -2541,6 +2767,9 @@ function applyIconSnapshot(name, activate = true) {
   // 同名再適用を拒み、モニタ変更の当て直しが取り消したモードを復活させる
   config.update(cfg => {
     cfg.settings.currentIconMode = name === ICON_BACKUP_NAME ? '' : name;
+    cfg.settings.appliedIconHidden = name === ICON_BACKUP_NAME
+      ? []
+      : (Array.isArray(snap.hidden) ? snap.hidden.slice() : []);
   });
   return { ok: true, ...r, widgets: 0, widgetsRestored: 0, turnedOff };
 }
@@ -2630,6 +2859,10 @@ ipcMain.handle('icons:showAll', () => {
   saveIconSnapshot(ICON_BACKUP_NAME);
   const r = icons.showAll(config.get().settings.iconHome || {});
   if (!r) return { ok: false, msg: 'デスクトップにアクセスできませんでした' };
+  config.update(cfg => {
+    cfg.settings.currentIconMode = '';
+    cfg.settings.appliedIconHidden = [];
+  });
   return { ok: true, ...r };
 });
 // 自動退避は「自分で保存した配置」と混ぜない。
@@ -2665,13 +2898,19 @@ ipcMain.handle('icons:restore', (e, name) => applyIconSnapshot(name));
 // モードの名前を変える。名前で参照している設定も一緒に付け替える
 // モードの並び替え (名前の配列で新しい順序を受け取る)
 function ipcReorder(names) {
-  const order = Array.isArray(names) ? names.filter(Boolean) : [];
+  const seen = new Set();
+  const order = [];
+  for (const n of (Array.isArray(names) ? names : [])) {
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    order.push(n);
+  }
   if (!order.length) return { ok: false };
   config.update(cfg => {
     const arr = cfg.settings.iconLayouts || [];
     const byName = new Map(arr.map(l => [l.name, l]));
     const listed = order.map(n => byName.get(n)).filter(Boolean);
-    const rest = arr.filter(l => !order.includes(l.name));   // 自動退避などはそのまま後ろへ
+    const rest = arr.filter(l => !seen.has(l.name));   // 自動退避などはそのまま後ろへ
     cfg.settings.iconLayouts = [...listed, ...rest];
   });
   return { ok: true };
@@ -2773,17 +3012,21 @@ ipcMain.handle('icons:setWallpaper', (e, name, remember) => {
 });
 
 // モードが自動で効く条件 (null なら手動のオンオフだけ)
-ipcMain.handle('icons:setTrigger', (e, name, trigger) => {
+function setModeTrigger(name, trigger) {
   let found = false;
   config.update(cfg => {
     const l = (cfg.settings.iconLayouts || []).find(x => x.name === name);
     if (!l) return;
     found = true;
     l.trigger = trigger ? JSON.parse(JSON.stringify(trigger)) : null;
+    if (l.trigger) {
+      l.on = false;                      // 条件を付けたら手動オンは外す (排他)
+    }
   });
   refreshOverlay();
   return found ? { ok: true } : { ok: false, msg: 'そのモードが見つかりません' };
-});
+}
+ipcMain.handle('icons:setTrigger', (e, name, trigger) => setModeTrigger(name, trigger));
 
 // モードを手でオン / オフする。
 // 同じもの (壁紙 / ウィジェット表示) を覚えるモードは同時にオンにしない。
@@ -2802,7 +3045,14 @@ function setModeOn(name, on) {
       for (const l of overlay.exclusivityVictims(list, me)) {
         l.on = false;
         turnedOff.push(l.name);
+        if (cfg.settings.currentIconMode === l.name) {
+          cfg.settings.currentIconMode = '';
+          cfg.settings.appliedIconHidden = [];
+        }
       }
+    } else if (cfg.settings.currentIconMode === name) {
+      cfg.settings.currentIconMode = '';
+      cfg.settings.appliedIconHidden = [];
     }
   });
   refreshOverlay();
@@ -2896,13 +3146,12 @@ function onDisplayChanged() {
     // それ以外は勝手に並べ直さない。ただし Windows が退避中のアイコンを
     // 引き戻してしまうので、いまのモードが隠しているぶんだけは隠し直す。
     // 見えているアイコンの位置には一切触らない。
-    const mode = (cur.iconLayouts || []).find(l => l.name === cur.currentIconMode);
-    const hide = (mode && mode.hidden) || [];
+    const hide = activeHiddenIcons(cur);
     if (!hide.length) return;
     try {
-      const back = new Set(icons.strandedNames() || []);
-      const escaped = hide.filter(n => !back.has(n));
-      if (!escaped.length) return;                 // 全部まだ隠れている
+      const visible = new Set((icons.visibleList() || []).map(i => i.name));
+      const escaped = hide.filter(n => visible.has(n));
+      if (!escaped.length) return;                 // 表に逃げたものはない
       const r = icons.apply([], escaped);
       if (process.env.WW_DEBUG) console.log('[icons] モニタ構成変更 -> ' + ((r && r.hidden) || 0) + ' 個を隠し直し');
     } catch (e) {
@@ -2921,16 +3170,14 @@ let iconGuardLastSet = '';
 let iconGuardRepeat = 0;
 function iconGuardTick() {
   const st = config.get().settings;
-  const mode = st.currentIconMode
-    ? (st.iconLayouts || []).find(l => l.name === st.currentIconMode) : null;
-  const hide = (mode && mode.hidden) || [];
+  const hide = activeHiddenIcons(st);
   if (!hide.length) return;                                  // 隠すモードが当たっていない
   if (Date.now() - lastDisplayChangeAt < 6000) return;       // 構成変更中は専用処理に任せる
   if (Date.now() < iconGuardBackoffUntil) return;
   try {
     if (icons.autoArrange()) return;                         // 自動整列と戦っても勝てない
-    const parked = new Set(icons.strandedNames() || []);
-    const escaped = hide.filter(n => !parked.has(n));
+    const visible = new Set((icons.visibleList() || []).map(i => i.name));
+    const escaped = hide.filter(n => visible.has(n));
     if (!escaped.length) { iconGuardRepeat = 0; return; }
 
     // 同じ顔ぶれを連続で隠し直しているなら、explorer と喧嘩している。間を空ける
@@ -3019,6 +3266,6 @@ ipcMain.handle('app:uninstall', async () => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
-ipcMain.on('win:minimize', () => settingsWin && settingsWin.minimize());
-ipcMain.on('win:close', () => settingsWin && settingsWin.close());
+ipcMain.on('win:minimize', () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.minimize(); });
+ipcMain.on('win:close', () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close(); });
 ipcMain.on('app:quit', () => quitApp());

@@ -13,15 +13,26 @@ const addEl = document.getElementById('add');
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7"/></svg>';
 const X = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
+let appLang = 'auto';
+
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => window.fw.save({ items }), 300);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    window.fw.save({ items });
+  }, 300);
+}
+
+function flushTodo() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  window.fw.save({ items });
 }
 
 function en() {
-  const l = (widget && widget._lang) || 'auto';
-  if (l === 'en') return true;
-  if (l === 'ja') return false;
+  if (appLang === 'en') return true;
+  if (appLang === 'ja') return false;
   return !(osLocale || 'ja').toLowerCase().startsWith('ja');
 }
 let osLocale = 'ja';
@@ -32,7 +43,8 @@ function applyStyle() {
   const o = widget.options || {};
   card.style.background = `rgba(13, 16, 22, ${o.bgOpacity ?? 0.6})`;
   card.style.color = widget.color || '#e6e7ea';
-  card.style.fontFamily = `"${widget.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(widget.font || '').replace(/["\\]/g, '');
+  card.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   card.style.fontSize = Math.max(10, widget.size || 14) + 'px';
   titleEl.textContent = o.title || '';
 }
@@ -77,20 +89,23 @@ function render() {
 }
 
 addEl.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter') return;
-  const text = addEl.value.trim();
+  if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
+  const text = addEl.value.trim().slice(0, 300);
   if (!text) return;
+  if (items.length >= 200) return;
   items.push({ text, done: false });
   addEl.value = '';
   render();
   save();
 });
+window.addEventListener('beforeunload', flushTodo);
+window.addEventListener('pagehide', flushTodo);
 
 function applyWidget(w) {
   widget = w;
   const next = (w.options || {}).items || [];
-  // 自分の編集がラウンドトリップして戻ってくるので、入力中でなければ同期
-  if (document.activeElement !== addEl || !addEl.value) {
+  // 未送信の変更がある間、または入力中は古いサーバー配列で上書きしない
+  if (!saveTimer && (document.activeElement !== addEl || !addEl.value)) {
     items = JSON.parse(JSON.stringify(next));
     render();
   }
@@ -106,14 +121,20 @@ async function injectFonts() {
 window.fw.onWidget(applyWidget);
 window.fw.onConfig((env) => {
   if (env.osLocale) osLocale = env.osLocale;
-  const w = (env.config.widgets || []).find(x => x.id === window.fw.id);
-  if (w) { w._lang = (env.config.settings || {}).language || 'auto'; applyWidget(w); }
+  appLang = ((env.config || {}).settings || {}).language || 'auto';
+  const w = ((env.config || {}).widgets || []).find(x => x.id === window.fw.id);
+  if (w) applyWidget(w);
 });
 window.fw.onFontsChanged(() => injectFonts());
 
 (async () => {
-  const st = await window.fw.getState();
-  if (st.osLocale) osLocale = st.osLocale;
-  if (st.widget) applyWidget(st.widget);
-  document.getElementById('gfonts').textContent = st.fontsCss || '';
+  try {
+    const st = await window.fw.getState();
+    if (st) {
+      if (st.osLocale) osLocale = st.osLocale;
+      if (st.language) appLang = st.language;
+      if (st.widget) applyWidget(st.widget);
+      document.getElementById('gfonts').textContent = st.fontsCss || '';
+    }
+  } catch (_) {}
 })();

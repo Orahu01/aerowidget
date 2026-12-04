@@ -180,6 +180,12 @@ ok('何も効いていなければ土台をそのまま返す', effective() === 
   const c2 = { widgets: null, wallpapers: {}, settings: {} };
   ok('widgets が無い土台でも合成できる',
     !!overlay.compose(c2, [{ name: 'z', linkWidgets: true, widgetsOn: [] }]));
+  eq('byManualFirst: null 混じりでも落ちない',
+    overlay.byManualFirst([null, { name: 'a', on: false }, { name: 'b', on: true }]).map(m => m.name),
+    ['b', 'a']);
+  eq('exclusivityVictims: null 混じりでも落ちない',
+    overlay.exclusivityVictims([null, { name: 'x', on: true }], { name: 'y' }).map(m => m.name),
+    ['x']);
 }
 
 console.log(fail ? `\n${fail} 件失敗 / ${pass + fail} 件` : `全 ${pass} 件 PASS`);

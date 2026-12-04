@@ -40,6 +40,8 @@ function sync(hotkeys) {
 }
 
 function dispose() {
+  lastKey = '';
+  lastResults = {};
   try { globalShortcut.unregisterAll(); } catch (_) {}
 }
 

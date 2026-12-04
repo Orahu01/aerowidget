@@ -28,6 +28,7 @@ const ShowWindow = user32.func('__stdcall', 'ShowWindow', 'bool', ['uint64', 'in
 const GetCursorPos = user32.func('__stdcall', 'GetCursorPos', 'bool', [koffi.out('void *')]);
 const SetWindowRgn = user32.func('__stdcall', 'SetWindowRgn', 'int', ['uint64', 'uint64', 'bool']);
 const CreateRoundRectRgn = gdi32.func('__stdcall', 'CreateRoundRectRgn', 'uint64', ['int', 'int', 'int', 'int', 'int', 'int']);
+const DeleteObject = gdi32.func('__stdcall', 'DeleteObject', 'bool', ['uint64']);
 
 const EnumWindowsProc = koffi.proto('__stdcall', 'EnumWindowsProc', 'bool', ['uint64', 'int64']);
 const EnumWindows = user32.func('__stdcall', 'EnumWindows', 'bool', [koffi.pointer(EnumWindowsProc), 'int64']);
@@ -212,9 +213,13 @@ function isWindowAlive(hwnd) {
 
 // 角丸ウィンドウリージョン (子ウィンドウは DWM の角丸が効かないため GDI で切り抜く)
 function setRoundRegion(hwnd, w, h, radius) {
+  if (!hwnd || w <= 0 || h <= 0) return;
   try {
     const rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius);
-    SetWindowRgn(hwnd, rgn, true); // リージョンの所有権は OS に移る
+    if (!rgn) return;
+    if (!SetWindowRgn(hwnd, rgn, true)) {
+      DeleteObject(rgn);
+    }
   } catch (_) { /* best-effort */ }
 }
 
@@ -273,8 +278,9 @@ function refreshDesktop() {
     const SPI_GETDESKWALLPAPER = 0x0073;
     const SPI_SETDESKWALLPAPER = 0x0014;
     const buf = Buffer.alloc(2 * 512);
-    SystemParametersInfoW(SPI_GETDESKWALLPAPER, 511, buf, 0);
-    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, buf, 0x01);
+    const ok = SystemParametersInfoW(SPI_GETDESKWALLPAPER, 511, buf, 0);
+    const p = ok ? buf.toString('utf16le').replace(/\0.*$/, '') : '';
+    if (p) SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, buf, 0x01 | 0x02);
     const progman = num(FindWindowW('Progman', null));
     if (progman) InvalidateRect(progman, null, true);
   } catch (_) { /* best-effort */ }

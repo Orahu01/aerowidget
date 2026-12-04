@@ -64,7 +64,7 @@ function findListView() {
   let def = progman ? num(FindWindowExW(progman, 0, 'SHELLDLL_DefView', null)) : 0;
   if (!def) {
     let w = 0;
-    for (let guard = 0; guard < 64 && (w = num(FindWindowExW(0, w, 'WorkerW', null))); guard++) {
+    for (let guard = 0; guard < 512 && (w = num(FindWindowExW(0, w, 'WorkerW', null))); guard++) {
       const d = num(FindWindowExW(w, 0, 'SHELLDLL_DefView', null));
       if (d) { def = d; break; }
     }
@@ -207,8 +207,9 @@ function freeVisibleCells(limit, taken) {
 //   home        : {名前 -> {x,y,ox,oy}} 最後に見えていた位置 (各自の原点つき)
 //   stay        : [{name,x,y}] 動かさない現存アイコン (セルの重なり回避用)
 //   env         : { origin:{x,y}, isOff(sx,sy), slots(n), freeCells(n, taken) }
+//   stayOff     : [{name,x,y}] 既に退避スロットにいる動かないアイコン (スロット衝突回避用)
 // 戻り値 { moves:[{name,x,y}], parked:[{name,x,y}], rescued, celled }
-function planMoves(want, hide, savedOrigin, home, stay, env) {
+function planMoves(want, hide, savedOrigin, home, stay, env, stayOff = []) {
   const cur = env.origin;
   const { dx, dy } = originDelta(savedOrigin, cur);
   const homeAt = (name) => homeToCurrent(home && home[name], cur, env.isOff);
@@ -241,10 +242,12 @@ function planMoves(want, hide, savedOrigin, home, stay, env) {
   });
 
   const parked = [];
-  const slots = env.slots(hideSet.size);
+  const occupiedOff = new Set((stayOff || []).map(c => cellKey(c.x, c.y)));
+  const rawSlots = env.slots(hideSet.size + occupiedOff.size) || [];
+  const freeSlots = rawSlots.filter(slot => !occupiedOff.has(cellKey(slot.x, slot.y)));
   let si = 0;
-  for (const name of hide) {
-    const slot = slots[si];
+  for (const name of hideSet) {
+    const slot = freeSlots[si];
     if (!slot) break;                          // 死角が尽きた
     parked.push({ name, x: slot.x, y: slot.y });
     si++;
@@ -347,26 +350,40 @@ function apply(saved, hidden = [], opts = {}) {
     const known = new Set([...want.map(w => w.name), ...hide]);
     const o = origin();
     const stay = current.filter(c => !known.has(c.name) && !isOffScreen(o.x + c.x, o.y + c.y));
+    const stayOff = current.filter(c => !known.has(c.name) && isOffScreen(o.x + c.x, o.y + c.y));
     const env = {
       origin: o,
       isOff: isOffScreen,
       slots: (n) => parkingSlots(n),
       freeCells: (n, taken) => freeVisibleCells(n, taken),
     };
-    const plan = planMoves(want, hide, opts.origin, opts.home, stay, env);
+    const plan = planMoves(want, hide, opts.origin, opts.home, stay, env, stayOff);
 
+    // 隠すアイコンを先に退避して画面内のセルを空けてから、残りを目標位置へ配置する
     let moved = 0, skipped = 0, hid = 0;
-    for (const m of plan.moves) {
-      const i = nameToIndex.get(m.name);
-      if (i == null) { skipped++; continue; }
-      num(SendMessageW(s.lv, LVM_SETITEMPOSITION, i, pack(m.x | 0, m.y | 0)));
-      moved++;
-    }
     for (const m of plan.parked) {
       const i = nameToIndex.get(m.name);
       if (i == null) { skipped++; continue; }
       num(SendMessageW(s.lv, LVM_SETITEMPOSITION, i, pack(m.x, m.y)));
       hid++;
+    }
+    const placedMoves = [];
+    for (const m of plan.moves) {
+      const i = nameToIndex.get(m.name);
+      if (i == null) { skipped++; continue; }
+      const tx = m.x | 0, ty = m.y | 0;
+      num(SendMessageW(s.lv, LVM_SETITEMPOSITION, i, pack(tx, ty)));
+      placedMoves.push({ i, x: tx, y: ty });
+      moved++;
+    }
+    // 2個以上の移動時は、入れ替え先の既存アイコンと一時衝突して弾かれた分を2パス目で補正する
+    if (placedMoves.length >= 2) {
+      for (const m of placedMoves) {
+        const p = readPos(s, m.i);
+        if (!p || Math.abs(p.x - m.x) > 8 || Math.abs(p.y - m.y) > 8) {
+          num(SendMessageW(s.lv, LVM_SETITEMPOSITION, m.i, pack(m.x, m.y)));
+        }
+      }
     }
 
     return {

@@ -11,11 +11,20 @@ let failCount = 0;
 let online = false;
 let latest = null;
 
-// "45,3 °C" / "1.2 KB/s" などのロケール混在文字列 → 数値
+// "45,3 °C" / "1,234.5" / "1.2 KB/s" などのロケール混在文字列 → 数値
 function parseNum(s) {
   if (s == null) return null;
-  const m = String(s).replace(',', '.').match(/-?\d+(\.\d+)?/);
-  return m ? parseFloat(m[0]) : null;
+  const m = String(s).match(/-?\d[\d.,]*/);
+  if (!m) return null;
+  let numStr = m[0];
+  if (numStr.includes('.') && numStr.includes(',')) {
+    numStr = numStr.replace(/,/g, '');
+  } else if (numStr.includes(',')) {
+    if (/^-?\d{1,3}(,\d{3})+$/.test(numStr)) numStr = numStr.replace(/,/g, '');
+    else numStr = numStr.replace(',', '.');
+  }
+  const n = parseFloat(numStr);
+  return Number.isFinite(n) ? n : null;
 }
 
 function fmtTemp(s) {
@@ -167,4 +176,4 @@ function stop() {
   heartbeat.unregister('lhm');
 }
 
-module.exports = { start, stop, isOnline: () => online, getLatest: () => latest, on: (...a) => emitter.on(...a) };
+module.exports = { start, stop, parseNum, isOnline: () => online, getLatest: () => latest, on: (...a) => emitter.on(...a) };

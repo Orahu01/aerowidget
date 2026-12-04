@@ -28,6 +28,7 @@ body.vertical #buttons { flex-direction: column; }
 button {
   flex: 1;
   min-width: 0;                 /* 長い名前でボタンが押し出されないように */
+  min-height: 0;                /* 縦並び時もボタンが押し出されないように */
   border: 0; border-radius: 7px;
   background: transparent;
   color: var(--fg, #dfe2e8);

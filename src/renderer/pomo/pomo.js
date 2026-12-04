@@ -19,11 +19,11 @@ const toggleBtn = document.getElementById('btn-toggle');
 const resetBtn = document.getElementById('btn-reset');
 const countEl = document.getElementById('count');
 
+let appLang = 'auto';
 const o = () => (widget && widget.options) || {};
 function en() {
-  const l = (widget && widget._lang) || 'auto';
-  if (l === 'en') return true;
-  if (l === 'ja') return false;
+  if (appLang === 'en') return true;
+  if (appLang === 'ja') return false;
   return !(osLocale || 'ja').toLowerCase().startsWith('ja');
 }
 let osLocale = 'ja';
@@ -39,7 +39,8 @@ function render() {
   card.classList.toggle('break', phase === 'break');
   timeEl.textContent = fmt(remaining);
   const total = phaseSec();
-  fillEl.style.transform = `scaleX(${total ? (1 - remaining / total) : 0})`;
+  const ratio = Math.max(0, Math.min(1, total ? (1 - remaining / total) : 0));
+  fillEl.style.transform = `scaleX(${ratio})`;
   toggleBtn.textContent = running ? (en() ? 'Pause' : '一時停止') : (en() ? 'Start' : '開始');
   toggleBtn.classList.toggle('running', running);
   resetBtn.textContent = en() ? 'Reset' : 'リセット';
@@ -51,7 +52,8 @@ function applyStyle() {
   if (!widget) return;
   card.style.background = `rgba(13, 16, 22, ${o().bgOpacity ?? 0.6})`;
   card.style.color = widget.color || '#e6e7ea';
-  card.style.fontFamily = `"${widget.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(widget.font || '').replace(/["\\]/g, '');
+  card.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   card.style.fontSize = Math.max(10, widget.size || 14) + 'px';
   if (!running) {
     remaining = Math.min(remaining, phaseSec());
@@ -72,8 +74,12 @@ function tick() {
   remaining--;
   if (remaining <= 0) {
     if (phase === 'work') {
-      window.fw.save({ doneCount: (o().doneCount || 0) + 1 });
-      if (widget) widget.options.doneCount = (o().doneCount || 0) + 1;
+      const nextDone = (o().doneCount || 0) + 1;
+      window.fw.save({ doneCount: nextDone });
+      if (widget) {
+        if (!widget.options) widget.options = {};
+        widget.options.doneCount = nextDone;
+      }
       phase = 'break';
     } else {
       phase = 'work';
@@ -111,16 +117,23 @@ window.fw.onWidget((w) => { widget = w; applyStyle(); });
 window.fw.onConfig((env) => {
   if (env.osLocale) osLocale = env.osLocale;
   if (env.brand) BRAND = env.brand;
-  const w = (env.config.widgets || []).find(x => x.id === window.fw.id);
-  if (w) { widget = w; widget._lang = (env.config.settings || {}).language || 'auto'; applyStyle(); render(); }
+  appLang = ((env.config || {}).settings || {}).language || 'auto';
+  const w = ((env.config || {}).widgets || []).find(x => x.id === window.fw.id);
+  if (w) { widget = w; applyStyle(); render(); }
 });
 window.fw.onFontsChanged(() => injectFonts());
 
 (async () => {
-  const st = await window.fw.getState();
-  if (st.osLocale) osLocale = st.osLocale;
-  widget = st.widget;
-  document.getElementById('gfonts').textContent = st.fontsCss || '';
+  try {
+    const st = await window.fw.getState();
+    if (st) {
+      if (st.osLocale) osLocale = st.osLocale;
+      if (st.language) appLang = st.language;
+      if (st.brand) BRAND = st.brand;
+      widget = st.widget;
+      document.getElementById('gfonts').textContent = st.fontsCss || '';
+    }
+  } catch (_) {}
   phase = 'work';
   remaining = phaseSec();
   applyStyle();

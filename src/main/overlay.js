@@ -40,8 +40,8 @@ function ownsWidgets(m) {
 // 見た目が一切変わらない (ボタンより条件の方が強く見える) 事故になる。
 // 人の操作を最優先にしても、一覧の並びは書き換えない — あくまで重ねる時の選び方だけを変える
 function byManualFirst(act) {
-  const manual = (act || []).filter(m => m.on === true);
-  const auto = (act || []).filter(m => m.on !== true);
+  const manual = (act || []).filter(m => m && m.on === true);
+  const auto = (act || []).filter(m => m && m.on !== true);
   return [...manual, ...auto];
 }
 
@@ -73,7 +73,7 @@ function compose(base, act) {
 function exclusivityVictims(list, me) {
   const out = [];
   for (const l of (list || [])) {
-    if (l === me || l.name === ICON_BACKUP_NAME || l.on !== true) continue;
+    if (!l || l === me || l.name === ICON_BACKUP_NAME || l.on !== true) continue;
     out.push(l);
   }
   return out;

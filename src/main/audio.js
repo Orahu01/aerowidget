@@ -40,10 +40,12 @@ function scriptPath() {
 
 function spawnHelper() {
   if (proc || !wanted) return;
+  let child = null;
   try {
-    proc = spawn('powershell.exe', [
+    child = spawn('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath(),
     ], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    proc = child;
   } catch (e) {
     console.error('audio spawn failed:', e.message);
     proc = null;
@@ -52,10 +54,10 @@ function spawnHelper() {
 
   // ヘルパーが死んだ後に書き込むと EPIPE が非同期に飛んでアプリごと落ちるため、
   // stdin / プロセスのエラーは必ず握りつぶす
-  proc.on('error', (e) => console.error('audio helper error:', e.message));
-  proc.stdin.on('error', () => {});
+  child.on('error', (e) => console.error('audio helper error:', e.message));
+  child.stdin.on('error', () => {});
 
-  const rl = readline.createInterface({ input: proc.stdout });
+  const rl = readline.createInterface({ input: child.stdout });
   rl.on('line', (line) => {
     try {
       const j = JSON.parse(line);
@@ -72,7 +74,9 @@ function spawnHelper() {
     } catch (_) { /* 壊れた行は無視 */ }
   });
 
-  proc.on('exit', () => {
+  child.on('exit', () => {
+    try { rl.close(); } catch (_) {}
+    if (proc !== child) return;
     proc = null;
     if (wanted) {
       clearTimeout(restartTimer);
@@ -115,7 +119,7 @@ function setMute(m) {
 }
 
 function setDevice(id) {
-  if (typeof id === 'string' && id) send('device ' + id);
+  if (typeof id === 'string' && id && !/[\r\n]/.test(id)) send('device ' + id);
 }
 
 // withDevices=false なら軽い状態確認だけ (既定デバイスの変化検知に使う)

@@ -205,7 +205,18 @@ const O = {
     if (l) l.hasWallpaper = !!remember;
     return { ok: true, remembered: !!remember };
   },
-  restoreIcons: async () => ({ ok: true, moved: 4, hidden: 1, skipped: 0, rescued: 0, celled: 0, widgets: 0, widgetsRestored: 0, turnedOff: [] }),
+  restoreIcons: async (name) => {
+    const clean = name === '復元前 (自動)' ? '' : String(name || '');
+    CFG.settings.currentIconMode = clean;
+    const turnedOff = [];
+    if (clean) {
+      for (const o of CFG.settings.iconLayouts) {
+        if (o.name === clean) { o.on = true; o.trigger = null; }
+        else if (o.on === true) { o.on = false; turnedOff.push(o.name); }
+      }
+    }
+    return { ok: true, moved: 4, hidden: 1, skipped: 0, rescued: 0, celled: 0, widgets: 0, widgetsRestored: 0, turnedOff };
+  },
   reorderIconModes: async () => ({ ok: true }),
   setIconAlias: async (name, label) => {
     // 本物の icons:setAlias と同じ契約。空文字なら消す、40 字まで、前後の空白は落とす
@@ -544,6 +555,52 @@ app.whenReady().then(async () => {
     const el = document.getElementById('toast');
     return !!(el && el.textContent.includes('モードB') && el.textContent.includes('オフにしました'));`));
 
+  // 19b. 新しいモード行 (コンフィギュレーター風 3 列グリッド: 色見本 / 条件テキスト / 「適用」「編集」)
+  //      v5.9.43 時点ではテストが未整備だった箇所
+  const modeRowInfo = await step('モード行の要素と条件テキストを確認', `
+    const cards = [...document.querySelectorAll('#ic-modes .ic-mode')];
+    const find = (n) => cards.find(c => c.querySelector('.ic-mode-name').textContent === n);
+    const a = find('モードA改');
+    const b = find('モードB');
+    return {
+      swatchA: !!(a && a.querySelector('.ic-mode-swatch') && a.querySelector('.ic-mode-swatch').style.background),
+      condA: a && a.querySelector('.ic-mode-cond') ? a.querySelector('.ic-mode-cond').textContent : '',
+      condB: b && b.querySelector('.ic-mode-cond') ? b.querySelector('.ic-mode-cond').textContent : '',
+      btnB: b && b.querySelector('.ic-mode-action') ? b.querySelector('.ic-mode-action').textContent : '',
+    };`);
+  ok('モード行: 色見本が描かれている', !!(modeRowInfo && modeRowInfo.swatchA), modeRowInfo);
+  ok('モード行: 常に効かせる条件テキストが出る', !!(modeRowInfo && modeRowInfo.condA.includes('常に効かせる')), modeRowInfo);
+  ok('モード行: オフの条件テキストが出る', !!(modeRowInfo && modeRowInfo.condB.includes('オフ')), modeRowInfo);
+  ok('モード行: 未適用の行ボタンは「適用」', !!(modeRowInfo && modeRowInfo.btnB === '適用'), modeRowInfo);
+
+  // 非適用のモードB 行の .ic-mode-action (「適用」) を押すと restoreIcons が呼ばれ、「編集」に変わる
+  await reset();
+  const afterApplyRow = await step('行の「適用」を押す', `
+    const b = [...document.querySelectorAll('#ic-modes .ic-mode')].find(c => c.querySelector('.ic-mode-name').textContent === 'モードB');
+    b.querySelector('.ic-mode-action').click();
+    await wf(() => {
+      const b2 = [...document.querySelectorAll('#ic-modes .ic-mode')].find(c => c.querySelector('.ic-mode-name').textContent === 'モードB');
+      return b2 && b2.querySelector('.ic-mode-action').textContent === '編集';
+    });
+    const b2 = [...document.querySelectorAll('#ic-modes .ic-mode')].find(c => c.querySelector('.ic-mode-name').textContent === 'モードB');
+    return {
+      btnText: b2.querySelector('.ic-mode-action').textContent,
+      wasOpen: b2.classList.contains('open'),
+    };`);
+  ok('モード行: 適用ボタンを押すと restoreIcons が飛ぶ', await fired('restoreIcons("モードB")'));
+  ok('モード行: 適用中は行ボタンが「編集」に変わる', !!(afterApplyRow && afterApplyRow.btnText === '編集'), afterApplyRow);
+
+  // 適用中行の「編集」ボタンを押すと restoreIcons ではなくカード開閉が動く
+  await reset();
+  const editToggle = await step('行の「編集」を押して開閉', `
+    const findB = () => [...document.querySelectorAll('#ic-modes .ic-mode')].find(c => c.querySelector('.ic-mode-name').textContent === 'モードB');
+    const was = findB().classList.contains('open');
+    findB().querySelector('.ic-mode-action').click();
+    await wf(() => findB().classList.contains('open') !== was);
+    return { was, now: findB().classList.contains('open') };`);
+  ok('モード行: 「編集」でカードが開閉する', !!(editToggle && editToggle.was !== editToggle.now), editToggle);
+  ok('モード行: 「編集」では restoreIcons が飛ばない', !(await fired('restoreIcons(')));
+
   // ================= 他タブが素で描けるか =================
   await tab('wallpaper');
   ok('壁紙タブが描けた', !!await step('壁紙タブ', `return !!document.querySelector('#tab-wallpaper.active');`));
@@ -729,6 +786,16 @@ app.whenReady().then(async () => {
     await sleep(200);
     return { attr: document.documentElement.dataset.mica || '', checked: document.getElementById('ui-mica').checked };`);
   ok('Mica: 入れ直すと地を譲る', !!(micaOn2 && micaOn2.attr === 'on' && micaOn2.checked === true), micaOn2);
+
+  // 33. 英語切替後もウィザード見出しの [data-brand-welcome] が壊れず Welcome 英語になる
+  const langEn = await step('言語を英語に切り替える', `
+    const sel = document.getElementById('lang-sel');
+    sel.value = 'en';
+    sel.dispatchEvent(new Event('change'));
+    await sleep(300);
+    const w = document.querySelector('[data-brand-welcome]');
+    return { hasSpan: !!w, text: w ? w.textContent : '' };`);
+  ok('言語切替: data-brand-welcome 子要素が破壊されない', !!(langEn && langEn.hasSpan && langEn.text.includes('Welcome to')), langEn);
 
   // ================= 総合: レンダラ例外ゼロ =================
   ok('レンダラ例外ゼロ', pageErrors.length === 0, pageErrors.slice(0, 4));

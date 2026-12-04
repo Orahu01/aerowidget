@@ -1,7 +1,8 @@
+'use strict';
+
 // RSS ヘッドラインと 株価/為替 (Yahoo Finance chart API) の取得。
 // どちらもウィジェットが存在するときだけ heartbeat で定期更新する。
 const brand = require('../shared/brand');
-'use strict';
 
 const { EventEmitter } = require('events');
 const heartbeat = require('./heartbeat');
@@ -33,11 +34,18 @@ async function fetchText(url, timeoutMs = 15000) {
 function decodeEntities(s) {
   return String(s)
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => {
+      const cp = parseInt(n, 16);
+      return (cp >= 0 && cp <= 0x10FFFF) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, n) => {
+      const cp = parseInt(n, 10);
+      return (cp >= 0 && cp <= 0x10FFFF) ? String.fromCodePoint(cp) : '';
+    })
     .replace(/&amp;/g, '&')
-    .replace(/<[^>]+>/g, '')
     .trim();
 }
 
@@ -122,4 +130,4 @@ function snapshot() {
   };
 }
 
-module.exports = { sync, snapshot, on: (...a) => emitter.on(...a) };
+module.exports = { sync, snapshot, decodeEntities, parseFeed, on: (...a) => emitter.on(...a) };

@@ -1,7 +1,8 @@
+'use strict';
+
 // ICS (iCalendar) 購読 — Google カレンダーの「非公開 URL (iCal 形式)」等を
 // 貼るだけで予定を表示できる。OAuth 不要。30 分ごとに更新。
 const brand = require('../shared/brand');
-'use strict';
 
 const { EventEmitter } = require('events');
 const heartbeat = require('./heartbeat');
@@ -109,14 +110,19 @@ function parseIcs(text, daysAhead) {
   const lines = unfold(text).split(/\r?\n/);
   const events = [];
   let cur = null;
+  let alarmDepth = 0;
   for (const line of lines) {
-    if (line === 'BEGIN:VEVENT') { cur = { exdates: new Set() }; continue; }
+    if (line === 'BEGIN:VEVENT') { cur = { exdates: new Set() }; alarmDepth = 0; continue; }
     if (line === 'END:VEVENT') {
       if (cur && cur.start && cur.title) events.push(cur);
       cur = null;
+      alarmDepth = 0;
       continue;
     }
     if (!cur) continue;
+    if (line === 'BEGIN:VALARM') { alarmDepth++; continue; }
+    if (line === 'END:VALARM') { alarmDepth = Math.max(0, alarmDepth - 1); continue; }
+    if (alarmDepth > 0) continue;
     const idx = line.indexOf(':');
     if (idx < 0) continue;
     const left = line.slice(0, idx);
@@ -129,12 +135,14 @@ function parseIcs(text, daysAhead) {
       const p = parseDate(value, left);
       if (p) cur.end = p.date;
     } else if (prop === 'SUMMARY') {
-      cur.title = value.replace(/\\,/g, ',').replace(/\\n/g, ' ').replace(/\\;/g, ';').replace(/\\\\/g, '\\');
+      cur.title = value.replace(/\\([\\,;nN])/g, (_, ch) => (ch === 'n' || ch === 'N') ? ' ' : ch);
     } else if (prop === 'RRULE') {
       cur.rrule = value;
     } else if (prop === 'EXDATE') {
-      const p = parseDate(value, left);
-      if (p) cur.exdates.add(p.date.toDateString());
+      for (const part of value.split(',')) {
+        const p = parseDate(part.trim(), left);
+        if (p) cur.exdates.add(p.date.toDateString());
+      }
     }
   }
 
@@ -143,11 +151,11 @@ function parseIcs(text, daysAhead) {
   const windowEnd = windowStart + Math.max(1, daysAhead || 7) * DAY;
   const out = [];
   for (const ev of events) {
-    const durMs = ev.end ? (ev.end - ev.start) : 0;
+    const durMs = ev.end ? (ev.end - ev.start) : (ev.allDay ? DAY : 0);
     for (const occ of expand(ev, windowStart, windowEnd)) {
       if (ev.exdates.has(occ.toDateString())) continue;
       const end = new Date(occ.getTime() + durMs);
-      if (end.getTime() < Date.now() - (ev.allDay ? DAY : 0)) continue; // 終了済みは出さない
+      if (ev.allDay ? end.getTime() <= windowStart : end.getTime() < Date.now()) continue; // 終了済みは出さない
       out.push({ start: occ.getTime(), end: end.getTime(), allDay: !!ev.allDay, title: ev.title });
     }
   }
@@ -158,10 +166,10 @@ function parseIcs(text, daysAhead) {
 async function refresh(url, daysAhead) {
   try {
     const text = await fetchText(url);
-    cache.set(url, { events: parseIcs(text, daysAhead), fetchedAt: Date.now(), error: false });
+    cache.set(url, { events: parseIcs(text, daysAhead), daysAhead: daysAhead || 7, fetchedAt: Date.now(), error: false });
   } catch (e) {
     const prev = cache.get(url);
-    cache.set(url, { events: prev ? prev.events : [], fetchedAt: Date.now(), error: true });
+    cache.set(url, { events: prev ? prev.events : [], daysAhead: daysAhead || 7, fetchedAt: Date.now(), error: true });
   }
   emitter.emit('ics', { url, ...cache.get(url) });
 }
@@ -170,11 +178,18 @@ async function refresh(url, daysAhead) {
 function sync(widgets) {
   const entries = widgets.filter(w => w.url && /^https?:\/\//.test(w.url));
   urls = entries;
+  const active = new Set(entries.map(e => e.url));
+  for (const k of cache.keys()) {
+    if (!active.has(k)) cache.delete(k);
+  }
   if (entries.length) {
     heartbeat.register('ics', 30 * 60 * 1000, () => {
       for (const e of urls) refresh(e.url, e.daysAhead);
     });
-    for (const e of entries) if (!cache.has(e.url)) refresh(e.url, e.daysAhead);
+    for (const e of entries) {
+      const c = cache.get(e.url);
+      if (!c || c.daysAhead !== (e.daysAhead || 7)) refresh(e.url, e.daysAhead);
+    }
   } else {
     heartbeat.unregister('ics');
   }
@@ -182,4 +197,4 @@ function sync(widgets) {
 
 function snapshot() { return Object.fromEntries(cache); }
 
-module.exports = { sync, refresh, snapshot, on: (...a) => emitter.on(...a) };
+module.exports = { sync, refresh, snapshot, parseIcs, on: (...a) => emitter.on(...a) };

@@ -22,9 +22,10 @@ html, body {
 
 #art {
   flex: none;
-  /* 文字サイズを大きくしてもジャケットと操作系で幅を食い潰さないよう上限を付ける */
-  width: min(2.6em, 22%);
-  height: min(2.6em, 22%);
+  /* 文字サイズを大きくしても操作系で幅を食い潰さないよう高さ基準＋正方形を維持する */
+  height: min(2.6em, 64px);
+  width: auto;
+  max-width: 22%;
   aspect-ratio: 1;
   border-radius: 0.4em;
   object-fit: cover;

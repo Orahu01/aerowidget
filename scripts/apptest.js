@@ -24,6 +24,60 @@ const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 let fail = 0;
 
+// ---------------- A0. 純ロジック補助モジュールの単体検査 ----------------
+{
+  const ics = require('../src/main/ics');
+  const feeds = require('../src/main/feeds');
+  const lhm = require('../src/main/lhm');
+  const assertEq = (label, got, want) => {
+    const g = JSON.stringify(got), w = JSON.stringify(want);
+    if (g !== w) { fail++; console.log(`✗ ${label}\n    got : ${g}\n    want: ${w}`); }
+  };
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today.getTime() - 86400000);
+  const tomorrow = new Date(today.getTime() + 86400000);
+  const dayAfter = new Date(today.getTime() + 2 * 86400000);
+  const icsSample = [
+    'BEGIN:VCALENDAR',
+    'BEGIN:VEVENT',
+    `DTSTART:${ymd(tomorrow)}T100000`,
+    `DTEND:${ymd(tomorrow)}T110000`,
+    'SUMMARY:大切な会議',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'SUMMARY:Reminder',
+    'END:VALARM',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    `DTSTART;VALUE=DATE:${ymd(yesterday)}`,
+    `DTEND;VALUE=DATE:${ymd(today)}`,
+    'SUMMARY:昨日の終日予定',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    `DTSTART;VALUE=DATE:${ymd(today)}`,
+    'RRULE:FREQ=DAILY;COUNT=3',
+    `EXDATE;VALUE=DATE:${ymd(today)},${ymd(dayAfter)}`,
+    'SUMMARY:繰り返し予定',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  const parsedEvents = ics.parseIcs(icsSample, 7);
+  assertEq('ics: VALARM の SUMMARY 無視 & 昨日の終日除外 & 複数 EXDATE 除外',
+    parsedEvents.map(e => e.title),
+    ['繰り返し予定', '大切な会議']);
+
+  assertEq('feeds: decodeEntities の安全性と16進対応',
+    feeds.decodeEntities('<b>見出し</b> &#99999999; &#x3042; &lt;tag&gt;'),
+    '見出し  あ <tag>');
+
+  assertEq('lhm: 3桁カンマ数値', lhm.parseNum('1,234.5 MB/s'), 1234.5);
+  assertEq('lhm: 小数カンマ数値', lhm.parseNum('45,3 °C'), 45.3);
+  if (fail === 0) console.log('補助モジュール単体検査: 全 PASS');
+}
+
 // ---------------- A1. IPC の対応漏れ ----------------
 {
   const invoked = new Set();

@@ -112,6 +112,7 @@ function hexA(hex, a) {
 }
 
 function myWallpaper() {
+  if (!config) return null;
   const w = config.wallpapers || {};
   return (w.byDisplay || {})[String(DISPLAY)] || w.default || { type: 'preset', value: 'aurora', dim: 0, blur: 0 };
 }
@@ -132,7 +133,7 @@ function mine(w) {
 // 「見えているものを掴んだつもりが違うオブジェクトを動かしていた」事故になる —
 // 実際に、重ねが効いている間に undo すると編集内容ごと消える形で起きていた
 function widgetSrc() {
-  return (editing && baseCfg) ? baseCfg : config;
+  return ((editing && baseCfg) ? baseCfg : config) || { widgets: [] };
 }
 
 function myWidgets() {
@@ -186,11 +187,13 @@ async function resolveSlides(v) {
   return files;
 }
 
+let slideGen = 0;
 async function startSlideshow(box, wp) {
   clearTimeout(slideTimer);
+  const myGen = ++slideGen;
   const v = wp.value || {};
   let files = await resolveSlides(v);
-  if (!files.length || !box.isConnected) return;
+  if (myGen !== slideGen || !files.length || !box.isConnected) return;
   const imgs = box.querySelectorAll('img');
   let active = 0;
   slideIdx = slideIdx % files.length;
@@ -198,33 +201,43 @@ async function startSlideshow(box, wp) {
   imgs[0].classList.add('on');
 
   const advance = async () => {
-    if (!box.isConnected) return; // 壁紙が切り替わったら終了
+    if (myGen !== slideGen || !box.isConnected) return; // 壁紙が切り替わったら終了
     if (!paused && files.length > 1) {
       slideIdx = (slideIdx + 1) % files.length;
       if (slideIdx === 0) {
         // 一巡したらフォルダを再スキャン (追加・削除に追従)
-        const next = await resolveSlides(v);
-        if (next.length) files = next;
+        const nextFiles = await resolveSlides(v);
+        if (myGen !== slideGen || !box.isConnected) return;
+        if (nextFiles.length) files = nextFiles;
+        else { files = []; return; }
       }
       const next = imgs[1 - active];
       const cur = imgs[active];
       next.src = fileUrl(files[slideIdx % files.length]);
       const show = () => {
+        if (myGen !== slideGen || !box.isConnected) return;
         next.classList.add('on');
         if (v.fade === false) cur.classList.remove('on');
         else setTimeout(() => cur.classList.remove('on'), 60);
         active = 1 - active;
       };
-      if (next.complete) show();
+      next.onerror = () => {
+        // 破損画像は飛ばして次のタイマーへ
+        next.onload = null;
+      };
+      if (next.complete && next.naturalWidth > 0) show();
       else next.onload = show;
     }
-    slideTimer = setTimeout(advance, Math.max(1, v.intervalMin || 5) * 60 * 1000);
+    if (myGen === slideGen && box.isConnected) {
+      slideTimer = setTimeout(advance, Math.max(1, v.intervalMin || 5) * 60 * 1000);
+    }
   };
   slideTimer = setTimeout(advance, Math.max(1, v.intervalMin || 5) * 60 * 1000);
 }
 
 function renderMedia() {
   const wp = myWallpaper();
+  if (!wp) return;
   const npArt = wp.type === 'nowplaying' ? (mediaData && mediaData.art) || '' : '';
   const onlineFile = wp.type === 'online' && onlineWallpaper ? onlineWallpaper.file + '@' + onlineWallpaper.fetchedAt : '';
   const key = JSON.stringify([wp.type, wp.value, wp.blur, wp.bright, wp.animate,
@@ -232,6 +245,10 @@ function renderMedia() {
   if (key !== mediaKey) {
     mediaKey = key;
     clearTimeout(slideTimer);
+    slideGen++;
+    for (const oldVid of mediaBox.querySelectorAll('video')) {
+      try { oldVid.pause(); oldVid.removeAttribute('src'); oldVid.load(); } catch (_) {}
+    }
     mediaBox.innerHTML = '';
     let el = null;
     if (wp.type === 'image' || (wp.type === 'system' && systemWallpaper)) {
@@ -244,7 +261,7 @@ function renderMedia() {
     } else if (wp.type === 'video') {
       el = document.createElement('video');
       el.src = fileUrl(wp.value);
-      el.autoplay = true; el.loop = true; el.muted = true; el.playsInline = true;
+      el.autoplay = !paused; el.loop = true; el.muted = true; el.playsInline = true;
       if (paused) el.pause();
     } else if (wp.type === 'slideshow') {
       el = document.createElement('div');
@@ -299,9 +316,9 @@ function parStep() {
 }
 
 window.wall.onCursor(({ x, y }) => {
-  if (editing || paused) return;
+  if (!config || editing || paused) return;
   const wp = myWallpaper();
-  if (!wp.parallax) return;
+  if (!wp || !wp.parallax) return;
   parTX = x;
   parTY = y;
   if (!parRaf) parRaf = requestAnimationFrame(parStep);
@@ -338,15 +355,15 @@ function dateHtml(o) {
 }
 
 function weatherHtml(o) {
-  const w = o.lat != null ? weatherMap.get(wkey(o)) : null;
+  const w = (o.lat != null && o.lon != null) ? weatherMap.get(wkey(o)) : null;
   if (!w || w.temp == null) return `<span class="wicon">🌡️</span> ─<div class="sub">${esc(o.city || '')} 取得中…</div>`;
   let html = '';
-  html += (o.showIcon !== false ? `<span class="wicon">${w.emoji}</span> ` : '') + `${w.temp}°`;
+  html += (o.showIcon !== false ? `<span class="wicon">${esc(w.emoji)}</span> ` : '') + `${esc(w.temp)}°`;
   const sub = [];
   if (o.showCity !== false && w.city) sub.push(esc(w.city));
   if (o.showDesc !== false && w.desc) sub.push(esc(w.desc));
   if (sub.length) html += `<div class="sub">${sub.join(' ・ ')}</div>`;
-  if (o.showHiLow && w.hi != null) html += `<div class="tiny">↑${w.hi}°　↓${w.lo}°</div>`;
+  if (o.showHiLow && w.hi != null) html += `<div class="tiny">↑${esc(w.hi)}°　↓${esc(w.lo)}°</div>`;
   return html;
 }
 
@@ -386,7 +403,7 @@ function statsHtml(o) {
   }
   if (o.showMem !== false && d.mem) {
     let s = `MEM ${padV(d.mem.load, 3)}%`;
-    if (!o.compact && d.mem.usedGb != null && d.mem.totalGb) {
+    if (!o.compact && typeof d.mem.usedGb === 'number' && d.mem.totalGb) {
       s += `  ${padV(d.mem.usedGb.toFixed(1), 5)}/${d.mem.totalGb}GB`;
     }
     rows.push(s + spark('mem'));
@@ -445,8 +462,9 @@ function drawSparks(root, w) {
 }
 
 function zoneHtml(o) {
+  const pos = ['tl', 'tr', 'bl', 'br'].includes(o.labelPos) ? o.labelPos : 'tl';
   let html = '';
-  if (o.label) html += `<span class="zone-label pos-${o.labelPos || 'tl'}">${esc(o.label)}</span>`;
+  if (o.label) html += `<span class="zone-label pos-${pos}">${esc(o.label)}</span>`;
   html += '<div class="rs-handle"></div>';
   return html;
 }
@@ -466,7 +484,7 @@ function folderPhHtml(w) {
 
 function imageHtml(o) {
   if (!o.path) return '<span class="img-empty">設定画面で画像を選択</span>';
-  return `<img class="img-body" src="${fileUrl(o.path)}" draggable="false">`;
+  return `<img class="img-body" src="${esc(fileUrl(o.path))}" draggable="false">`;
 }
 
 function analogHtml(o) {
@@ -548,7 +566,7 @@ function rssHtml(o) {
 }
 
 function fmtPrice(p) {
-  if (p == null) return '   --';
+  if (typeof p !== 'number' || !Number.isFinite(p)) return '   --';
   if (p >= 1000) return Math.round(p).toLocaleString('en-US');
   if (p >= 100) return p.toFixed(1);
   return p.toFixed(2);
@@ -563,7 +581,7 @@ function tickerHtml(o) {
     const name = esc(sym.padEnd(width, ' '));
     if (!d || d.price == null) return `<span class="row">${name}  ${d && d.error ? '--' : '…'}</span>`;
     let chg = '';
-    if (o.showChange !== false && d.changePct != null) {
+    if (o.showChange !== false && typeof d.changePct === 'number' && Number.isFinite(d.changePct)) {
       const up = d.changePct >= 0;
       chg = `  <span class="${up ? 'tk-up' : 'tk-down'}">${up ? '▲' : '▼'}${Math.abs(d.changePct).toFixed(2)}%</span>`;
     }
@@ -574,18 +592,18 @@ function tickerHtml(o) {
 
 // ---------------------------------------------------------------- v5 の新ウィジェット
 function forecastHtml(o) {
-  const w = o.lat != null ? weatherMap.get(wkey(o)) : null;
+  const w = (o.lat != null && o.lon != null) ? weatherMap.get(wkey(o)) : null;
   if (!w || w.error) return '<span class="row sub">予報を取得中…</span>';
   const icons = o.showIcons !== false;
   if (o.mode === 'hourly') {
     if (!w.hourly || !w.hourly.length) return '<span class="row sub">予報を取得中…</span>';
     const cols = w.hourly.slice(0, Math.max(3, Math.min(6, o.count || 5))).map(h =>
-      `<div class="fc-col"><span class="fc-h">${h.h}時</span>${icons ? `<span class="wicon">${h.emoji}</span>` : ''}<span class="fc-t">${h.temp}°</span></div>`);
+      `<div class="fc-col"><span class="fc-h">${esc(h.h)}時</span>${icons ? `<span class="wicon">${esc(h.emoji)}</span>` : ''}<span class="fc-t">${esc(h.temp)}°</span></div>`);
     return `<div class="fc-row">${cols.join('')}</div>`;
   }
   if (!w.daily || !w.daily.length) return '<span class="row sub">予報を取得中…</span>';
   return w.daily.slice(0, Math.max(3, Math.min(7, o.count || 5))).map((d, i) =>
-    `<span class="row">${i === 0 ? '今日' : d.dow.padEnd(2, '　')}　${icons ? `<span class="wicon">${d.emoji}</span>　` : ''}${padV(d.hi, 3)}° / ${padV(d.lo, 3)}°</span>`).join('');
+    `<span class="row">${i === 0 ? '今日' : esc(String(d.dow || '').padEnd(2, '　'))}　${icons ? `<span class="wicon">${esc(d.emoji)}</span>　` : ''}${padV(d.hi, 3)}° / ${padV(d.lo, 3)}°</span>`).join('');
 }
 
 function worldclockHtml(o) {
@@ -618,7 +636,7 @@ function worldclockHtml(o) {
 function batteryHtml(o) {
   const b = batteryData;
   if (!b) return '<span class="sub">バッテリー情報なし</span>';
-  const pct = Math.round(b.level * 100);
+  const pct = Math.max(0, Math.min(100, Math.round((Number(b.level) || 0) * 100)));
   const warn = pct <= (o.warnAt ?? 20) && !b.charging;
   let html = `<span class="${warn ? 'hw-hot' : ''}">${b.charging ? '⚡ ' : '🔋 '}${pct}%</span>`;
   if (o.showBar !== false) {
@@ -633,10 +651,11 @@ function diskHtml(o) {
   const list = disksData.filter(d => !filter.length || filter.includes(d.letter));
   if (!list.length) return '<span class="row sub">対象ドライブなし</span>';
   return list.map(d => {
+    const pct = Math.max(0, Math.min(100, Number(d.pct) || 0));
     const bar = o.showBar !== false
-      ? `<span class="disk-bar"><span class="disk-fill${d.pct >= 90 ? ' warn' : ''}" style="width:${d.pct}%"></span></span>`
+      ? `<span class="disk-bar"><span class="disk-fill${pct >= 90 ? ' warn' : ''}" style="width:${pct}%"></span></span>`
       : '';
-    return `<span class="row">${d.letter}: ${bar} 空き ${padV(d.freeGb, 6)} / ${d.totalGb}GB</span>`;
+    return `<span class="row">${esc(d.letter)}: ${bar} 空き ${padV(d.freeGb, 6)} / ${esc(d.totalGb)}GB</span>`;
   }).join('');
 }
 
@@ -727,15 +746,20 @@ function widgetHtml(w) {
 
 function applyWidgetStyle(el, w) {
   const o = w.options || {};
+  const wasSelected = el.classList.contains('selected');
+  const wasDragging = el.classList.contains('dragging');
   el.className = 'widget ' + w.type
     + (w.type === 'folder' ? ' folderph' : '')
     + (['note', 'pomo', 'volume', 'nowplaying', 'todo', 'switcher', 'modeswitch'].includes(w.type) ? ' interph' : '')
     + (w.locked ? ' locked' : '')
-    + (w.type === 'line' && o.orient === 'v' ? ' vert' : '');
+    + (w.type === 'line' && o.orient === 'v' ? ' vert' : '')
+    + (wasSelected ? ' selected' : '')
+    + (wasDragging ? ' dragging' : '');
   el.style.cssText = '';
   el.style.left = w.x + '%';
   el.style.top = w.y + '%';
-  el.style.fontFamily = `"${w.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(w.font || '').replace(/["\\]/g, '');
+  el.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   el.style.fontSize = w.size + 'px';
   el.style.fontWeight = w.weight;
   el.style.color = w.color;
@@ -833,9 +857,11 @@ function renderWidgets() {
     const el = document.createElement('div');
     el.dataset.id = w.id;
     applyWidgetStyle(el, w);
-    el.innerHTML = widgetHtml(w);
+    const html = widgetHtml(w);
+    el.innerHTML = html;
     widgetsBox.appendChild(el);
-    widgetEls.set(w.id, { el, lastHtml: '' });
+    widgetEls.set(w.id, { el, lastHtml: html });
+    if ((w.type === 'stats' || w.type === 'netinfo') && (w.options || {}).showGraph) drawSparks(el, w);
     if (w.type === 'folder') fillFolderIcons(el);
   }
 }
@@ -853,8 +879,9 @@ function tick(kinds) {
     if (html !== rec.lastHtml) {
       rec.lastHtml = html;
       rec.el.innerHTML = html;
-      if (w.type === 'stats') drawSparks(rec.el, w);
-    } else if (w.type === 'stats' && (w.options || {}).showGraph) {
+      if (w.type === 'stats' || w.type === 'netinfo') drawSparks(rec.el, w);
+      if (w.type === 'folder') fillFolderIcons(rec.el);
+    } else if ((w.type === 'stats' || w.type === 'netinfo') && (w.options || {}).showGraph) {
       drawSparks(rec.el, w);
     }
   }
@@ -896,6 +923,7 @@ let visStarting = false;
 let visQuietSince = 0;    // 無音が続いている開始時刻
 let visStream = null;     // 取り込み中のストリーム (出力切替時に停止して取り直す)
 let visCtx = null;
+let visGen = 0;           // 取り込み世代 (競合・停止後の上書き防止)
 let visOutId = '';        // いまの既定出力デバイス id
 let visRate = 48000;      // 取り込みのサンプリング周波数
 let visBinMap = null;     // バー -> 担当ビン範囲 (本数や分解能が変わるまで使い回す)
@@ -915,14 +943,19 @@ function visAllowedNow() {
   });
 }
 
-// 出力が切り替わった等で、取り込みを一度手放して取り直す
-function restartVisCapture() {
+function stopVisCapture() {
+  visGen++;
   try { if (visStream) for (const t of visStream.getTracks()) t.stop(); } catch (_) {}
   try { if (visCtx) visCtx.close(); } catch (_) {}
   visStream = null;
   visCtx = null;
   visAnalyser = null;
   visData = null;
+}
+
+// 出力が切り替わった等で、取り込みを一度手放して取り直す
+function restartVisCapture() {
+  stopVisCapture();
   visFailed = false;
   visSync();
 }
@@ -932,9 +965,15 @@ async function ensureVisCapture() {
   if (visFailed && Date.now() - visFailedAt > 60000) visFailed = false;
   if (visAnalyser || visFailed || visStarting) return;
   visStarting = true;
+  const myGen = ++visGen;
+  let stream = null;
   try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
     for (const t of stream.getVideoTracks()) t.stop(); // 映像は不要
+    if (myGen !== visGen || !visWidgets().length) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
     if (!stream.getAudioTracks().length) throw new Error('no audio track');
     visStream = stream;
     const ctx = new AudioContext();
@@ -953,6 +992,10 @@ async function ensureVisCapture() {
     src.connect(visAnalyser);
     visData = new Uint8Array(visAnalyser.frequencyBinCount);
   } catch (e) {
+    if (stream) {
+      try { for (const t of stream.getTracks()) t.stop(); } catch (_) {}
+      if (visStream === stream) visStream = null;
+    }
     visFailed = true;
     visFailedAt = Date.now();
     console.warn('[vis] 取り込みに失敗:', (e && (e.name + ': ' + e.message)) || e);
@@ -998,7 +1041,7 @@ function drawVis(cv, w, live) {
   const ctx2 = cv.getContext('2d');
   ctx2.clearRect(0, 0, cw, ch);
   const o = w.options || {};
-  const bars = Math.max(VIS_BARS_MIN, Math.min(VIS_BARS_MAX, o.bars || 48));
+  const bars = Math.max(VIS_BARS_MIN, Math.min(VIS_BARS_MAX, Number(o.bars) || 48));
 
   // 本数が増えたら隙間を詰める (詰めないと 1 本が消える太さになる)
   const slot = cw / bars;
@@ -1035,11 +1078,7 @@ function visFrame() {
 
   // いまの既定出力が「反応する出力」に入っていなければ、取り込み自体を手放して待機
   if (!visAllowedNow()) {
-    if (visStream) {
-      try { for (const t of visStream.getTracks()) t.stop(); } catch (_) {}
-      try { if (visCtx) visCtx.close(); } catch (_) {}
-      visStream = null; visCtx = null; visAnalyser = null; visData = null;
-    }
+    if (visStream) stopVisCapture();
     for (const w of visWidgets()) {
       const rec = widgetEls.get(w.id);
       const cv = rec && rec.el.querySelector('.vis-canvas');
@@ -1095,7 +1134,10 @@ function visSync() {
   const ws = visWidgets();
   clearTimeout(visTimer);
   visTimer = null;
-  if (!ws.length) return;
+  if (!ws.length) {
+    stopVisCapture();
+    return;
+  }
   if (!visAnalyser) ensureVisCapture();
   visQuietSince = 0;
   visFrame(); // 停止中でも 1 回は描いてアイドル状態を見せる
@@ -1143,6 +1185,7 @@ function pushUndo() {
     id: w.id, x: w.x, y: w.y, size: w.size, locked: !!w.locked,
     options: {
       w: (w.options || {}).w, h: (w.options || {}).h,
+      wPct: (w.options || {}).wPct,
       len: (w.options || {}).len, thick: (w.options || {}).thick,
       iconSize: (w.options || {}).iconSize,
     },
@@ -1153,15 +1196,26 @@ function pushUndo() {
 function applyGeom(w, g) {
   w.x = g.x; w.y = g.y; w.size = g.size; w.locked = g.locked;
   const o = w.options || (w.options = {});
-  for (const k of ['w', 'h', 'len', 'thick', 'iconSize']) {
-    if (g.options[k] !== undefined) o[k] = g.options[k];
+  const optsPatch = {};
+  for (const k of ['w', 'h', 'wPct', 'len', 'thick', 'iconSize']) {
+    if (g.options[k] !== undefined) {
+      o[k] = g.options[k];
+      optsPatch[k] = g.options[k];
+    }
   }
-  window.wall.editLive(w.id, {
-    x: w.x, y: w.y, size: w.size, locked: w.locked,
-    options: { ...g.options },
-  });
+  const patch = { x: w.x, y: w.y, size: w.size, locked: w.locked };
+  if (Object.keys(optsPatch).length) patch.options = optsPatch;
+  window.wall.editLive(w.id, patch);
   const rec = widgetEls.get(w.id);
-  if (rec) applyWidgetStyle(rec.el, w);
+  if (rec) {
+    if (w.type === 'folder' && optsPatch.iconSize !== undefined) {
+      const html = widgetHtml(w);
+      rec.lastHtml = html;
+      rec.el.innerHTML = html;
+      fillFolderIcons(rec.el);
+    }
+    applyWidgetStyle(rec.el, w);
+  }
 }
 
 function undo() {
@@ -1216,7 +1270,7 @@ widgetsBox.addEventListener('pointerdown', (e) => {
 widgetsBox.addEventListener('pointermove', (e) => {
   if (!editing || !drag) return;
   const w = drag.primary;
-  const o = w.options || {};
+  const o = w.options || (w.options = {});
 
   if (drag.mode === 'resize') {
     const cx = (w.x / 100) * innerWidth;
@@ -1270,12 +1324,14 @@ widgetsBox.addEventListener('pointermove', (e) => {
   showBadge(`${w.x.toFixed(1)}% , ${w.y.toFixed(1)}%`, e.clientX, e.clientY);
 });
 
-widgetsBox.addEventListener('pointerup', () => {
+function endDrag() {
   if (drag) for (const it of drag.items) it.el.classList.remove('dragging');
   drag = null;
   guideV.style.display = 'none';
   guideH.style.display = 'none';
-});
+}
+widgetsBox.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
 
 // 右クリックでロック切替
 widgetsBox.addEventListener('contextmenu', (e) => {
@@ -1298,7 +1354,7 @@ window.addEventListener('wheel', (e) => {
   if (w.locked) { showBadge('ロック中', e.clientX, e.clientY); return; }
   if (Date.now() - wheelSnapAt > 800) pushUndo();
   wheelSnapAt = Date.now();
-  const o = w.options || {};
+  const o = w.options || (w.options = {});
   const up = e.deltaY < 0;
 
   if (w.type === 'line') {
@@ -1398,9 +1454,10 @@ window.addEventListener('keydown', async (e) => {
     const id = [...selectedIds][0];
     if (id) {
       const created = await window.wall.duplicateWidget(id);
-      if (created) {
+      if (created && editing) {
         selectedIds.clear();
         selectedIds.add(created.id);
+        refreshSelection();
         showBadge('複製しました', innerWidth / 2, 80);
       }
     }
@@ -1484,14 +1541,17 @@ window.wall.onAudioDev((d) => {
   const id = (d && d.current) || '';
   if (id === visOutId) return;
   visOutId = id;
+  if (!config) return;
   // 取り込みは前の出力に張り付いているので、取り直す
   if (visWidgets().length) restartVisCapture();
 });
 
 window.wall.onMedia((d) => {
   mediaData = d;
+  if (!config) return;
   tick(['nowplaying']);
-  if (myWallpaper().type === 'nowplaying') renderMedia();
+  const wp = myWallpaper();
+  if (wp && wp.type === 'nowplaying') renderMedia();
   visSync();
 });
 
@@ -1533,8 +1593,9 @@ window.wall.onEditMode((v) => {
   if (OVERLAY) return;   // ダッシュボードは配置編集の対象外
   editing = v;
   document.body.classList.toggle('edit', v);
+  if (!config) return;
   if (!v) {
-    guideV.style.display = guideH.style.display = 'none';
+    endDrag();
     sizeBadge.style.display = 'none';
     clearSelection();
     undoStack.length = 0;
@@ -1543,9 +1604,12 @@ window.wall.onEditMode((v) => {
     // 固まってしまうため、ここで明示的に描き直す
     renderWidgets();
     tick();
+    visSync();
   } else {
     renderWidgets();
     tick();
+    visSync();
+    refreshSelection();
     applyEditI18n();
     window.wall.getIconsVisible().then(renderIconsBtn);
   }
@@ -1555,6 +1619,7 @@ window.wall.onPower(({ paused: p }) => {
   document.body.classList.toggle('paused', p);
   const video = mediaBox.querySelector('video');
   if (video) { if (p) video.pause(); else video.play().catch(() => {}); }
+  if (!config) return;
   if (!p) { tick(); }
   scheduleTick();
   visSync();               // 省電力から戻ったらビジュアライザーも再開
@@ -1566,6 +1631,12 @@ window.wall.onPower(({ paused: p }) => {
   baseCfg = st.base || st.config;
   systemWallpaper = st.systemWallpaper || '';
   onlineWallpaper = st.onlineWallpaper || null;
+  if (st.osLocale) osLocale = st.osLocale;
+  if (OVERLAY && config) {
+    const dim = Number(((config.settings || {}).overlay || {}).dim);
+    document.documentElement.style.setProperty('--scrim',
+      String(Math.max(0, Math.min(95, Number.isFinite(dim) ? dim : 55)) / 100));
+  }
   hwData = st.hw;
   mediaData = st.media;
   if (st.audio && st.audio.current) visOutId = st.audio.current;

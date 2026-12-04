@@ -215,5 +215,21 @@ function mkEnv(origin) {
   eq('未接続のモニタの分は描かれない', mine(b, 0, KEY0) || mine(b, 1, 'その他|1x1'), false);
 }
 
+// ================================================================
+// 14. 退避スロットの衝突回避: 別のアイコンが既にスロット0 (1000,0) を
+//     占有している場合、新しく隠すアイコンはスロット0を避けてスロット1 (1130,0) へ行く
+{
+  const env = {
+    origin: { x: 0, y: 0 },
+    isOff: (sx, sy) => !(sx >= 0 && sx < 1000 && sy >= 0 && sy < 800),
+    slots: (n) => Array.from({ length: n }, (_, i) => ({ x: 1000 + i * 130, y: 0 })),
+    freeCells: () => [],
+  };
+  const stayOff = [{ name: 'HiddenAlready', x: 1000, y: 0 }];
+  const plan = icons.planMoves([], ['Z'], { x: 0, y: 0 }, {}, [], env, stayOff);
+  eq('退避スロット衝突回避: スロット0を避けてスロット1へ置く',
+    plan.parked, [{ name: 'Z', x: 1130, y: 0 }]);
+}
+
 console.log(fail ? `\n${fail} 件失敗 / ${pass + fail} 件` : `全 ${pass} 件 PASS`);
 process.exit(fail ? 1 : 0);

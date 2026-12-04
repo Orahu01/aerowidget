@@ -62,8 +62,15 @@ function readableNotes(info) {
 }
 
 function setStatus(state, extra = {}) {
-  // notes は次の状態へ引き継ぐ (download 中に消えないように)
-  status = { state, version: status.version, notes: status.notes || '', message: '', ...extra };
+  // latest / error / idle 時は過去のアップデート版情報を残さない
+  const keepMeta = state !== 'latest' && state !== 'error' && state !== 'idle';
+  status = {
+    state,
+    version: keepMeta ? status.version : null,
+    notes: keepMeta ? (status.notes || '') : '',
+    message: '',
+    ...extra,
+  };
   emitter.emit('status', status);
 }
 
@@ -73,6 +80,7 @@ function init() {
   try {
     ({ autoUpdater } = require('electron-updater'));
   } catch (e) {
+    started = false;
     setStatus('error', { message: 'updater unavailable' });
     return;
   }
@@ -103,13 +111,16 @@ function init() {
   });
 
   // 起動 20 秒後に一度チェック、以降 6 時間ごと (単一ハートビートに集約)
-  setTimeout(() => check(), 20000);
-  heartbeat.register('update-check', 6 * 60 * 60 * 1000, () => check());
+  setTimeout(() => check(false), 20000);
+  heartbeat.register('update-check', 6 * 60 * 60 * 1000, () => check(false));
 }
 
-function check() {
+function check(force = true) {
   if (!supported()) {
     setStatus(isPortable() ? 'portable' : 'dev');
+    return status;
+  }
+  if (!force && (status.state === 'confirm' || status.state === 'downloading')) {
     return status;
   }
   if (!started) init();

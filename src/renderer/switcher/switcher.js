@@ -7,8 +7,11 @@
 
 let widget = null;
 let osLocale = 'ja';
+let appLang = 'auto';
 let names = [];      // 表示する名前
 let current = '';    // いま当たっているもの
+let refreshGen = 0;
+let applying = false;
 
 // 何を切り替えるか。'icons' ならデスクトップアイコンのモード
 function target() {
@@ -25,9 +28,8 @@ const card = document.getElementById('card');
 const buttons = document.getElementById('buttons');
 
 function en() {
-  const l = (widget && widget._lang) || 'auto';
-  if (l === 'en') return true;
-  if (l === 'ja') return false;
+  if (appLang === 'en') return true;
+  if (appLang === 'ja') return false;
   return !(osLocale || 'ja').toLowerCase().startsWith('ja');
 }
 
@@ -38,7 +40,8 @@ function applyStyle() {
   card.style.setProperty('--bg', String(o.bgOpacity ?? 0.55));
   card.style.setProperty('--fg', widget.color || '#dfe2e8');
   card.style.setProperty('--accent', o.accent || '#e3a94f');
-  card.style.fontFamily = `"${widget.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(widget.font || '').replace(/["\\]/g, '');
+  card.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   card.style.fontSize = Math.max(9, widget.size || 13) + 'px';
   card.style.fontWeight = String(widget.weight || 500);
   card.style.letterSpacing = (widget.letterSpacing ?? 1) + 'px';
@@ -62,9 +65,14 @@ function render() {
     b.title = name;
     if (name === current) b.classList.add('active');
     b.addEventListener('click', async () => {
-      if (name === current) return;
-      const ok = await SRC[target()].apply(name);
-      if (ok) { current = name; render(); }
+      if (name === current || applying) return;
+      applying = true;
+      try {
+        const ok = await SRC[target()].apply(name);
+        if (ok) { current = name; render(); }
+      } finally {
+        applying = false;
+      }
     });
     buttons.appendChild(b);
   }
@@ -72,22 +80,28 @@ function render() {
 
 // options.items が指定されていればその順で、無ければ保存済み全部
 async function refresh() {
-  const src = SRC[target()];
-  const all = (await src.list()) || [];
-  const want = ((widget && widget.options && widget.options.items) || [])
-    .map(s => String(s || '').trim()).filter(Boolean);
-  names = want.length ? want.filter(n => all.includes(n)) : all;
-  current = (await src.now()) || '';
-  render();
+  const gen = ++refreshGen;
+  try {
+    const src = SRC[target()];
+    const all = (await src.list()) || [];
+    if (gen !== refreshGen) return;
+    const want = ((widget && widget.options && widget.options.items) || [])
+      .map(s => String(s || '').trim()).filter(Boolean);
+    names = want.length ? want.filter(n => all.includes(n)) : all;
+    const now = (await src.now()) || '';
+    if (gen !== refreshGen) return;
+    current = now;
+    render();
+  } catch (_) {}
 }
 
 window.fw.onWidget((w) => { widget = w; applyStyle(); refresh(); });
 window.fw.onConfig((env) => {
   if (env.osLocale) osLocale = env.osLocale;
-  const w = (env.config.widgets || []).find(x => x.id === window.fw.id);
+  appLang = ((env.config || {}).settings || {}).language || 'auto';
+  const w = ((env.config || {}).widgets || []).find(x => x.id === window.fw.id);
   if (w) {
     widget = w;
-    widget._lang = (env.config.settings || {}).language || 'auto';
     applyStyle();
   }
   // レイアウトの増減や、シーンによる切り替えにも追従する
@@ -95,18 +109,23 @@ window.fw.onConfig((env) => {
 });
 
 async function injectFonts() {
-  document.getElementById('gfonts').textContent = await window.fw.getFontsCss();
+  try {
+    document.getElementById('gfonts').textContent = await window.fw.getFontsCss();
+  } catch (_) {}
 }
 window.fw.onFontsChanged(() => injectFonts());
 
 (async () => {
   // getState() は {widget, fontsCss, osLocale, ...} をそのまま返す
-  const st = await window.fw.getState();
-  if (st) {
-    osLocale = st.osLocale || osLocale;
-    if (st.widget) widget = st.widget;
-    document.getElementById('gfonts').textContent = st.fontsCss || '';
-  }
+  try {
+    const st = await window.fw.getState();
+    if (st) {
+      osLocale = st.osLocale || osLocale;
+      if (st.language) appLang = st.language;
+      if (st.widget) widget = st.widget;
+      document.getElementById('gfonts').textContent = st.fontsCss || '';
+    }
+  } catch (_) {}
   applyStyle();
   await refresh();
 })();

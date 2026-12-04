@@ -334,7 +334,7 @@
           <div class="row"><label data-i18n="gen.hkIcons">アイコンの表示切替</label><div class="ctl"><input type="text" id="hk-toggleIcons" style="width:150px"></div></div>
           <div class="row"><label data-i18n="gen.hkLayout">レイアウト切替 (次へ)</label><div class="ctl"><input type="text" id="hk-nextLayout" style="width:150px"></div></div>
           <div class="row"><label data-i18n="gen.hkPomo">ポモドーロ開始 / 停止</label><div class="ctl"><input type="text" id="hk-pomoToggle" style="width:150px"></div></div>
-          <p class="foot-note" id="hk-failed-note" style="display:none;color:#ff8b8b"></p>
+          <p class="foot-note" id="hk-failed-note" style="display:none;color:var(--danger)"></p>
           <p class="foot-note" data-i18n="gen.hkNote">例: Ctrl+Alt+W ・ Ctrl+Shift+F1 など。他のアプリと重複するキーは登録できません。</p>
         </div>
 
@@ -343,7 +343,7 @@
           <p class="foot-note" data-i18n="gen.dashboardNote">ホットキーを押すと、いまの配置がそのまま最前面に浮かび上がります。作業中でウィンドウに隠れていても、ひと目で確認できます。もう一度押すか Esc、または余白のクリックで閉じます。</p>
           <div class="row">
             <label data-i18n="gen.dashDim">背景の暗さ</label>
-            <div class="ctl">
+            <div class="ctl" style="flex:1">
               <input type="range" id="ov-dim" min="0" max="95" step="5">
               <span class="val" id="ov-dim-val"></span>
             </div>
@@ -501,7 +501,7 @@
           <div class="row">
             <label data-i18n="ic.newMode">新しいモードを作る</label>
             <div class="ctl gf-ctl">
-              <input type="text" id="ic-name" placeholder="例: 通常 / ゲーム用 / 仕事用">
+              <input type="text" id="ic-name" maxlength="40" placeholder="例: 通常 / ゲーム用 / 仕事用">
               <button class="btn primary" id="ic-save"><svg class="ic"><use href="#i-layers"/></svg><span data-i18n="ic.save">今の配置で作成</span></button>
             </div>
           </div>

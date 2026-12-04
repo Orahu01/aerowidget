@@ -1,4 +1,4 @@
-# AeroWidget - オーディオ制御ブリッジ
+﻿# AeroWidget - オーディオ制御ブリッジ
 # stdin で 1 行ずつコマンドを受け取り、状態を 1 行 JSON で stdout に返す。
 #   list                 … 出力デバイス一覧と現在の音量を返す
 #   vol <0-100>          … マスター音量を設定
@@ -9,6 +9,7 @@
 # デバイス切替のみ非公開の IPolicyConfig を使う (Windows 標準機能で追加導入は不要)。
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
 
 Add-Type -TypeDefinition @'
 using System;
@@ -53,7 +54,7 @@ namespace WW {
   [StructLayout(LayoutKind.Sequential)]
   struct PropertyKey { public Guid fmtid; public int pid; }
 
-  [StructLayout(LayoutKind.Explicit)]
+  [StructLayout(LayoutKind.Explicit, Size = 24)]
   struct PropVariant {
     [FieldOffset(0)] public short vt;
     [FieldOffset(8)] public IntPtr pointerValue;
@@ -105,17 +106,24 @@ namespace WW {
       return (IMMDeviceEnumerator)(new MMDeviceEnumerator());
     }
 
+    [DllImport("ole32.dll")]
+    static extern int PropVariantClear(ref PropVariant pvar);
+
     static string NameOf(IMMDevice d) {
       IPropertyStore store;
       d.OpenPropertyStore(0, out store);
       var key = new PropertyKey {
         fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 // FriendlyName
       };
-      PropVariant v;
-      store.GetValue(ref key, out v);
-      var s = v.AsString();
-      Marshal.ReleaseComObject(store);
-      return s == null ? "(不明なデバイス)" : s;
+      PropVariant v = new PropVariant();
+      try {
+        store.GetValue(ref key, out v);
+        var s = v.AsString();
+        return s == null ? "(不明なデバイス)" : s;
+      } finally {
+        PropVariantClear(ref v);
+        Marshal.ReleaseComObject(store);
+      }
     }
 
     static IAudioEndpointVolume VolumeOf(IMMDevice d) {
@@ -195,7 +203,18 @@ namespace WW {
 
 function Esc([string]$s) {
   if ($null -eq $s) { return '' }
-  return $s.Replace('\', '\\').Replace('"', '\"')
+  $sb = New-Object System.Text.StringBuilder($s.Length)
+  foreach ($ch in $s.ToCharArray()) {
+    $code = [int]$ch
+    if ($ch -eq '\') { [void]$sb.Append('\\') }
+    elseif ($ch -eq '"') { [void]$sb.Append('\"') }
+    elseif ($code -eq 13) { [void]$sb.Append('\r') }
+    elseif ($code -eq 10) { [void]$sb.Append('\n') }
+    elseif ($code -eq 9) { [void]$sb.Append('\t') }
+    elseif ($code -lt 32) { [void]$sb.Append(('\u{0:x4}' -f $code)) }
+    else { [void]$sb.Append($ch) }
+  }
+  return $sb.ToString()
 }
 
 function Emit([bool]$withDevices) {

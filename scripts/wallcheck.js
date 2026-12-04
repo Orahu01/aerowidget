@@ -45,6 +45,8 @@ const BASE = {
     mkW('w3', { displayKey: 'MON-B|1440x2560' }),
     mkW('w4', { displayKey: 'MON-A|2560x1440', y: 80, off: true }),
     mkW('w5', { display: 0, y: 90 }),          // 鍵なし = 番号で判定
+    mkW('w6', { type: 'folder', displayKey: 'MON-A|2560x1440', y: 20, options: { items: [{ path: 'C:\\\\dummy.lnk', name: 'App' }] } }),
+    mkW('w7', { type: 'netinfo', displayKey: 'MON-A|2560x1440', y: 40, options: { showPing: true, showGraph: true } }),
   ],
   settings: { language: 'ja', overlay: {}, iconLayouts: [] },
 };
@@ -63,6 +65,7 @@ const { contextBridge } = require('electron');
 const STATE = ${JSON.stringify({ base: BASE, composed: COMPOSED })};
 const handlers = {};
 const noop = () => {};
+let iconCalls = 0;
 contextBridge.exposeInMainWorld('wall', {
   requestState: async () => ({
     config: STATE.base, base: STATE.base,
@@ -70,7 +73,10 @@ contextBridge.exposeInMainWorld('wall', {
     hw: null, media: null, editing: false, widgetsHidden: false,
   }),
   getFontsCss: async () => '',
-  getIcon: async () => null,
+  getIcon: async (p) => {
+    if (p) iconCalls++;
+    return p ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' : null;
+  },
   listSlides: async () => [],
   duplicateWidget: async () => null,
   getIconsVisible: async () => true,
@@ -79,7 +85,7 @@ contextBridge.exposeInMainWorld('wall', {
   onConfig: (cb) => { handlers.config = cb; },
   onEditMode: (cb) => { handlers.edit = cb; },
   onWeather: noop, onHw: noop, onMedia: noop, onAudioDev: noop, onRss: noop,
-  onTicker: noop, onDisks: noop, onNetinfo: noop, onIcs: noop, onCursor: noop,
+  onTicker: noop, onDisks: noop, onNetinfo: (cb) => { handlers.netinfo = cb; }, onIcs: noop, onCursor: noop,
   onWidgetsHidden: noop, onPower: noop, onFontsChanged: noop, onIconsState: noop,
 });
 // 検査から main の配信を模す入口
@@ -89,6 +95,9 @@ contextBridge.exposeInMainWorld('__test', {
     base: STATE.base, systemWallpaper: '', onlineWallpaper: null, osLocale: 'ja',
   }),
   setEdit: (v) => handlers.edit && handlers.edit(v),
+  sendNetinfo: (d) => handlers.netinfo && handlers.netinfo(d),
+  iconCalls: () => iconCalls,
+  resetIconCalls: () => { iconCalls = 0; },
 });
 `);
   return file;
@@ -119,9 +128,23 @@ app.whenReady().then(async () => {
   // 1. 素の構成: この画面のぶんだけ描かれ、しまってあるものは描かれない
   ok('起動時に描画できる', !!await js('return !!document.getElementById("widgets");'));
   const first = await ids();
-  ok('担当の画面のウィジェットだけ描く', JSON.stringify(first) === JSON.stringify(['w1', 'w2', 'w5']), first);
+  ok('担当の画面のウィジェットだけ描く', JSON.stringify(first) === JSON.stringify(['w1', 'w2', 'w5', 'w6', 'w7']), first);
   ok('しまってあるものは描かない', !first.includes('w4'), first);
   ok('別モニタのものは描かない', !first.includes('w3'), first);
+
+  // 1b. netinfo の遅延スパークライン (canvas) が実際に描画されること
+  await js(`
+    window.__test.sendNetinfo({ localIp: '192.168.1.2', ssid: 'Test', pingMs: 25 });
+    window.__test.sendNetinfo({ localIp: '192.168.1.2', ssid: 'Test', pingMs: 40 });
+    return true;`);
+  await sleep(300);
+  const netCanvasOk = await js(`
+    const cv = document.querySelector('[data-id="w7"] canvas.hw-spark');
+    if (!cv || !cv.width || !cv.height) return false;
+    const data = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
+    return false;`);
+  ok('netinfo スパークラインに描画が行われる', netCanvasOk === true, netCanvasOk);
 
   // 2. 鍵で判定する (再起動で変わる displayId ではなく)。
   //    鍵が一致しない画面では、鍵つきのものは 1 つも描かれてはいけない
@@ -146,11 +169,15 @@ app.whenReady().then(async () => {
 
   // 4. 配置編集は土台を見る = 重ねで隠れていても触れる。
   //    ここが壊れると「追加したウィジェットに触れない」(v5.9.29) が再発する
-  await js('window.__test.setEdit(true); return true;');
+  await js('window.__test.resetIconCalls(); window.__test.setEdit(true); return true;');
   await sleep(500);
   const editing = await ids();
-  ok('編集中は隠れているものも触れる', JSON.stringify(editing) === JSON.stringify(['w1', 'w2', 'w5']), editing);
+  ok('編集中は隠れているものも触れる', JSON.stringify(editing) === JSON.stringify(['w1', 'w2', 'w5', 'w6', 'w7']), editing);
   ok('編集中でも「しまう」は隠れたまま', !editing.includes('w4'), editing);
+  const folderIconImg = await js(`return !!document.querySelector('[data-id="w6"] .fph-cell img');`);
+  const folderIconCalls = await js(`return window.__test.iconCalls();`);
+  ok('編集モードでフォルダウィジェットのアイコンが消えず描画され、tick で二重再構築されない',
+    folderIconImg === true && folderIconCalls === 1, { folderIconImg, folderIconCalls });
 
   // 4b. 編集中の当たり判定 (右クリックでロック) は、描画と同じ土台のオブジェクトに
   //     書き込まなければならない。重ねが効いている間、config (見えているもの) と

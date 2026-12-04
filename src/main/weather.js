@@ -1,7 +1,8 @@
+'use strict';
+
 // Open-Meteo (APIキー不要) から天気を取得する。
 // 座標ごとにキャッシュし、現在の天気ウィジェットと予報ウィジェットの両方に使う。
 const brand = require('../shared/brand');
-'use strict';
 
 const { EventEmitter } = require('events');
 const heartbeat = require('./heartbeat');
@@ -84,13 +85,22 @@ async function refresh(widgetOptions) {
     const [emoji, desc] = deco(code);
 
     // 時間別: 今から 3 時間おきに 6 コマ
+    // timezone=auto の hourly.time は都市の現地時刻文字列 ("YYYY-MM-DDTHH:MM") で返る。
+    // cur.time と文字列比較すれば PC 側のタイムゾーンとズレない
     const hours = [];
-    if (hourly.time) {
-      const nowIdx = hourly.time.findIndex(t => new Date(t).getTime() >= Date.now());
-      for (let i = Math.max(0, nowIdx); i < hourly.time.length && hours.length < 6; i += 3) {
+    if (Array.isArray(hourly.time) && Array.isArray(hourly.weather_code) && Array.isArray(hourly.temperature_2m)) {
+      const nowStr = typeof cur.time === 'string' ? cur.time : '';
+      let nowIdx = nowStr
+        ? hourly.time.findIndex(t => String(t) >= nowStr)
+        : hourly.time.findIndex(t => new Date(t).getTime() >= Date.now());
+      if (nowIdx < 0) nowIdx = 0;
+      for (let i = nowIdx; i < hourly.time.length && hours.length < 6; i += 3) {
+        if (hourly.weather_code[i] == null || hourly.temperature_2m[i] == null) continue;
         const [he] = deco(hourly.weather_code[i]);
+        const ts = String(hourly.time[i]);
+        const parsedHour = parseInt(ts.slice(11, 13), 10);
         hours.push({
-          h: new Date(hourly.time[i]).getHours(),
+          h: Number.isFinite(parsedHour) ? parsedHour : new Date(ts).getHours(),
           temp: Math.round(hourly.temperature_2m[i]),
           emoji: he,
         });
@@ -99,8 +109,10 @@ async function refresh(widgetOptions) {
 
     // 週間: 今日から 7 日
     const days = [];
-    if (daily.time) {
+    if (Array.isArray(daily.time) && Array.isArray(daily.weather_code)
+      && Array.isArray(daily.temperature_2m_max) && Array.isArray(daily.temperature_2m_min)) {
       for (let i = 0; i < daily.time.length; i++) {
+        if (daily.weather_code[i] == null || daily.temperature_2m_max[i] == null || daily.temperature_2m_min[i] == null) continue;
         const d = new Date(daily.time[i] + 'T00:00:00');
         const [de] = deco(daily.weather_code[i]);
         days.push({

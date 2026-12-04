@@ -542,6 +542,7 @@ body.edit .widget.dragging {
 
 body.overlay #scrim { opacity: var(--scrim, .55); }
 body.overlay #widgets { z-index: 2; }
+body.overlay .widget { pointer-events: auto; }
 body.overlay #overlay-hint {
   display: flex; align-items: center; gap: 8px;
   position: fixed; right: 22px; bottom: 18px; z-index: 3;

@@ -104,6 +104,7 @@ function defaults() {
                                    //   linkWidgets:bool, widgetsOn:[widgetId]}]
       iconAlias: {},               // デスクトップの名前 -> 画面に出す呼び名
       currentIconMode: '',         // いま当たっているアイコンモード (切り替えボタンの点灯用)
+      appliedIconHidden: null,     // 適用時点で隠したアイコン一覧 (null = 旧設定互換)
       iconAutoRestore: '',         // 解像度変更で自動復元するスナップ名 ('' = オフ・既定)
       iconHome: {},                // アイコン名 -> 最後に画面で見えていた位置 (帰り先)
     },
@@ -120,7 +121,7 @@ function filePath() {
 // v1 → v2 マイグレーション
 function migrate(parsed) {
   if (!parsed || typeof parsed !== 'object') return defaults();
-  if (parsed.version >= 2) return parsed;
+  if (parsed.version >= 2 || (parsed.wallpapers && typeof parsed.wallpapers === 'object')) return parsed;
   const d = defaults();
   if (parsed.wallpaper) {
     d.wallpapers.default = Object.assign(defaultWallpaper(), parsed.wallpaper);
@@ -178,6 +179,8 @@ function load() {
     );
     if (!Array.isArray(cfg.settings.scenes.rules)) cfg.settings.scenes.rules = [];
     if (!Array.isArray(cfg.settings.iconLayouts)) cfg.settings.iconLayouts = [];
+    if (!Array.isArray(cfg.settings.customPresets)) cfg.settings.customPresets = [];
+    if (!Array.isArray(cfg.settings.googleFonts)) cfg.settings.googleFonts = [];
     if (!cfg.settings.iconHome || typeof cfg.settings.iconHome !== 'object') cfg.settings.iconHome = {};
     if (!cfg.settings.iconAlias || typeof cfg.settings.iconAlias !== 'object') cfg.settings.iconAlias = {};
     cfg.settings.hotkeys = Object.assign(
@@ -189,6 +192,7 @@ function load() {
       (parsed.settings || {}).overlay || {},
     );
     if (!Array.isArray(cfg.widgets)) cfg.widgets = d.widgets;
+    cfg.widgets = cfg.widgets.filter(w => w && typeof w === 'object');
     for (const w of cfg.widgets) {
       if (typeof w.display !== 'number') w.display = 0;
       if (!w.options) w.options = {};
@@ -216,19 +220,32 @@ function get() {
   return cfg;
 }
 
+function writeNow() {
+  if (!cfg) return;
+  try {
+    const fp = filePath();
+    const tmp = fp + '.tmp';
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf8');
+    fs.renameSync(tmp, fp);
+  } catch (e) {
+    console.error('config save failed:', e.message);
+  }
+}
+
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try {
-      const fp = filePath();
-      const tmp = fp + '.tmp';
-      fs.mkdirSync(path.dirname(fp), { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf8');
-      fs.renameSync(tmp, fp);
-    } catch (e) {
-      console.error('config save failed:', e.message);
-    }
+    saveTimer = null;
+    writeNow();
   }, 250);
+}
+
+function flushSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  writeNow();
 }
 
 // mutator(cfg) で変更 → 保存 & 'change' イベント
@@ -242,6 +259,7 @@ function update(mutator) {
 
 // 設定全体を置き換える (インポート用)。現行設定はバックアップしてから適用する
 function replace(parsed, reason = '設定の読み込み前') {
+  flushSave();
   backup.create(reason, (cfg && cfg.appVersion) || appVersion());
   cfg = null;
   const tmp = migrate(parsed);
@@ -419,4 +437,4 @@ function newWidget(type) {
   }
 }
 
-module.exports = { get, load, update, replace, newWidget, defaults, wallpaperFor, filePath, on: (...a) => emitter.on(...a) };
+module.exports = { get, load, update, replace, flushSave, migrate, newWidget, defaults, wallpaperFor, filePath, on: (...a) => emitter.on(...a) };

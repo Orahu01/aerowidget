@@ -16,7 +16,8 @@ function applyStyle() {
   const o = widget.options || {};
   card.style.background = `rgba(13, 16, 22, ${o.bgOpacity ?? 0.6})`;
   card.style.color = widget.color || '#e6e7ea';
-  card.style.fontFamily = `"${widget.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(widget.font || '').replace(/["\\]/g, '');
+  card.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   card.style.fontSize = Math.max(10, widget.size || 15) + 'px';
   document.body.classList.toggle('no-dev', o.showDevices === false);
 }
@@ -46,18 +47,21 @@ function renderDevices() {
 function render() {
   if (!state) { pct.textContent = '--'; return; }
   document.body.classList.toggle('muted', !!state.muted);
-  if (!dragging && document.activeElement !== slider) slider.value = state.volume;
+  if (!dragging) slider.value = state.volume;
   pct.textContent = (state.muted ? 'OFF' : state.volume + '%');
   renderDevices();
 }
 
 slider.addEventListener('pointerdown', () => { dragging = true; });
-slider.addEventListener('pointerup', () => { dragging = false; });
+window.addEventListener('pointerup', () => { dragging = false; });
+window.addEventListener('pointercancel', () => { dragging = false; });
 slider.addEventListener('input', () => {
   const v = +slider.value;
   pct.textContent = v + '%';
+  const wasMuted = !!(state && state.muted);
   if (state) state = { ...state, volume: v, muted: false };
   document.body.classList.remove('muted');
+  if (wasMuted) window.fw.setMute(false);
   window.fw.setVolume(v);
 });
 
@@ -66,9 +70,12 @@ card.addEventListener('wheel', (e) => {
   if (!state) return;
   e.preventDefault();
   const v = Math.max(0, Math.min(100, (state.volume || 0) + (e.deltaY < 0 ? 2 : -2)));
-  state = { ...state, volume: v };
+  const wasMuted = !!state.muted;
+  state = { ...state, volume: v, muted: false };
+  document.body.classList.remove('muted');
   slider.value = v;
   pct.textContent = v + '%';
+  if (wasMuted) window.fw.setMute(false);
   window.fw.setVolume(v);
 }, { passive: false });
 
@@ -97,11 +104,15 @@ window.fw.onFontsChanged(() => injectFonts());
 window.fw.onAudio((d) => { state = d; render(); });
 
 (async () => {
-  const st = await window.fw.getState();
-  widget = st.widget;
-  state = st.audio || null;
-  document.getElementById('gfonts').textContent = st.fontsCss || '';
-  applyStyle();
-  render();
-  window.fw.refreshAudio();
+  try {
+    const st = await window.fw.getState();
+    if (st) {
+      widget = st.widget;
+      state = st.audio || null;
+      document.getElementById('gfonts').textContent = st.fontsCss || '';
+      applyStyle();
+      render();
+    }
+    window.fw.refreshAudio();
+  } catch (_) {}
 })();

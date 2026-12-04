@@ -25,19 +25,21 @@ function scriptPath() {
 
 function spawnHelper() {
   if (proc || !wanted) return;
+  let child = null;
   try {
-    proc = spawn('powershell.exe', [
+    child = spawn('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath(),
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    proc = child;
   } catch (e) {
     console.error('smtc spawn failed:', e.message);
     proc = null;
     return;
   }
 
-  proc.on('error', (e) => console.error('smtc helper error:', e.message));
+  child.on('error', (e) => console.error('smtc helper error:', e.message));
 
-  const rl = readline.createInterface({ input: proc.stdout });
+  const rl = readline.createInterface({ input: child.stdout });
   rl.on('line', (line) => {
     try {
       const j = JSON.parse(line);
@@ -54,7 +56,9 @@ function spawnHelper() {
     } catch (_) { /* 壊れた行は無視 */ }
   });
 
-  proc.on('exit', () => {
+  child.on('exit', () => {
+    try { rl.close(); } catch (_) {}
+    if (proc !== child) return;
     proc = null;
     if (wanted) {
       clearTimeout(restartTimer);

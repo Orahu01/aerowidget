@@ -245,7 +245,7 @@ const JA_EN = {
   '直径': 'Diameter', '針の色': 'Hands color',
   '秒を表示': 'Show seconds', '12時間表示': '12-hour', 'AM / PM を表示': 'Show AM/PM',
   '表示形式': 'Format', '検索': 'Search',
-  '天気アイコン': 'Icon', '都市名': 'City name', '天気の説明': 'Description', '最高 / 最低気温': 'High / Low',
+  '都市名': 'City name', '天気の説明': 'Description', '最高 / 最低気温': 'High / Low',
   '秒針': 'Second hand', '目盛り': 'Ticks', '文字盤': 'Face', 'ダーク': 'Dark', 'ライト': 'Light', '文字盤の濃さ': 'Face opacity',
   '曜日の行': 'Weekday row', '日曜・土曜に色': 'Color Sun/Sat', '背景パネル': 'Background panel', '今日の色': 'Today color', '背景の濃さ': 'Background opacity',
   'タイトル': 'Title', '日付': 'Date', '過ぎたら経過日数を表示': 'Show days passed',
@@ -309,6 +309,26 @@ const JA_EN = {
   'まずは好みのテーマをひとつ選んでください。あとから何でも変えられます。': 'Pick a theme to start with. You can change everything later.',
   '自分でゼロから作る': 'Start from scratch',
   'ミニマル': 'Minimal', 'サイバー': 'Cyber', '和': 'Zen', '情報ダッシュボード': 'Dashboard', 'フォーカス': 'Focus', 'ミュージック': 'Music',
+  '保存できませんでした': 'Could not save',
+  ' 個)': ')',
+  '名前を入れてください': 'Please enter a name',
+  '壁紙とウィジェット構成の完成品をひとつクリックするだけで適用できます。適用後に微調整もできます。':
+    'Apply a complete wallpaper and widget setup in one click. You can tweak everything afterward.',
+  'プレビュー (選択中のモニタ)': 'Preview (selected monitor)',
+  'jpg / png / gif / webp / mp4 / webm に対応 (ローカルで再生、外部通信なし)':
+    'Supports jpg / png / gif / webp / mp4 / webm (played locally, no network)',
+  '(グラデーションのみ)': '(gradient only)',
+  '(わずかに CPU を使います)': '(uses a little CPU)',
+  'OFF にすると、壁紙とウィジェットだけのクリーンなデスクトップになります (いつでも戻せます)。':
+    'When off, your desktop shows only wallpaper and widgets (you can bring icons back anytime).',
+  '例: Ctrl+Alt+W ・ Ctrl+Shift+F1 など。他のアプリと重複するキーは登録できません。':
+    'e.g. Ctrl+Alt+W, Ctrl+Shift+F1. Keys already used by another app cannot be registered.',
+  'モードはアイコンの並びと隠すアイコンをひと組で覚えます。保存や編集は読み取るだけで、デスクトップが動くのは「このモードを適用」を押したときだけ。適用の直前には今の並びを「復元前 (自動)」として退避するので、戻しすぎても元に戻せます。':
+    'Each mode remembers an icon arrangement and which icons to hide. Saving and editing only read; your desktop moves only when you click "Apply this mode". The previous state is stashed as "Before restore (auto)" right before applying.',
+  'モニタ構成が変わると Windows が画面外のアイコンを引き戻してしまうため、隠しているモードが当たっているときは、逃げてきたぶんだけ自動で隠し直します (見えているアイコンの位置には触りません)。ここで配置を選ぶと、構成変更のたびにその配置へ丸ごと戻すようになります。':
+    'When the display setup changes, Windows pulls off-screen icons back. If an active mode hides icons, escaped ones are tucked back automatically without touching visible icons. Pick a mode here to restore the whole layout on every display change.',
+  'シーンとレイアウトプリセットは「モード」に統合されました。壁紙・ウィジェットの表示・アイコンをモードごとに覚えて、手動または条件 (アプリが前面など) で切り替えられます。これまでのプリセットとルールは自動でモードに変換済みです。':
+    'Scenes and layout presets have been merged into Modes. A mode remembers the wallpaper, which widgets are shown, and the icon arrangement, switched manually or by a condition. Your existing presets and rules were converted automatically.',
 };
 
 let osLocale = 'ja';
@@ -337,6 +357,7 @@ function applyBrand() {
 function applyI18n() {
   applyBrand();
   for (const el of document.querySelectorAll('[data-i18n]')) {
+    if (el.querySelector('[data-brand-welcome], [data-brand]')) continue;
     if (el.dataset.i18nJa == null) el.dataset.i18nJa = el.textContent;
     el.textContent = uiLang() === 'en' ? (JA_EN[el.dataset.i18nJa] || el.dataset.i18nJa) : el.dataset.i18nJa;
   }
@@ -404,6 +425,8 @@ function safeRender(name, fn) {
 // 設定画面が編集するのは常に「土台」。モードの重ねが乗った結果ではない
 async function baseConfig() {
   const env = await window.api.getConfig();
+  if (Array.isArray(env.activeModes)) activeModeNames = env.activeModes;
+  if ('wallpaperModeName' in env) wallpaperModeName = env.wallpaperModeName || '';
   return env.base || env.config;
 }
 
@@ -1134,20 +1157,25 @@ function typeOptionsUI(w) {
     results.className = 'city-results full';
     const doSearch = async () => {
       btn.disabled = true;
-      const list = await window.api.searchCity(inp.value);
-      btn.disabled = false;
-      results.innerHTML = list.length ? '' : '<p class="note">見つかりませんでした</p>';
-      for (const c of list) {
-        const item = document.createElement('button');
-        item.className = 'city-item';
-        item.innerHTML = `${esc(c.name)}<span class="adm">${esc(c.admin)}</span>`;
-        item.addEventListener('click', () => {
-          patchWidget(w.id, { options: { city: c.name, lat: c.lat, lon: c.lon } });
-          cur.textContent = `現在の都市: ${c.name}`;
-          results.innerHTML = '';
-          window.api.refreshWeather();
-        });
-        results.appendChild(item);
+      try {
+        const list = await window.api.searchCity(inp.value);
+        results.innerHTML = list.length ? '' : '<p class="note">見つかりませんでした</p>';
+        for (const c of list) {
+          const item = document.createElement('button');
+          item.className = 'city-item';
+          item.innerHTML = `${esc(c.name)}<span class="adm">${esc(c.admin || c.country || '')}</span>`;
+          item.addEventListener('click', () => {
+            patchWidget(w.id, { options: { city: c.name, lat: c.lat, lon: c.lon } });
+            cur.textContent = `現在の都市: ${c.name}`;
+            results.innerHTML = '';
+            window.api.refreshWeather();
+          });
+          results.appendChild(item);
+        }
+      } catch (_) {
+        results.innerHTML = '<p class="note">検索に失敗しました</p>';
+      } finally {
+        btn.disabled = false;
       }
     };
     btn.addEventListener('click', doSearch);
@@ -1380,20 +1408,25 @@ function typeOptionsUI(w) {
     results.className = 'city-results full';
     const doSearch = async () => {
       btn.disabled = true;
-      const list = await window.api.searchCity(inp.value);
-      btn.disabled = false;
-      results.innerHTML = list.length ? '' : '<p class="note">見つかりませんでした</p>';
-      for (const c of list) {
-        const item = document.createElement('button');
-        item.className = 'city-item';
-        item.innerHTML = `${esc(c.name)}<span class="adm">${esc(c.admin)}</span>`;
-        item.addEventListener('click', () => {
-          patchWidget(w.id, { options: { city: c.name, lat: c.lat, lon: c.lon } });
-          cur.textContent = `現在の都市: ${c.name}`;
-          results.innerHTML = '';
-          window.api.refreshWeather();
-        });
-        results.appendChild(item);
+      try {
+        const list = await window.api.searchCity(inp.value);
+        results.innerHTML = list.length ? '' : '<p class="note">見つかりませんでした</p>';
+        for (const c of list) {
+          const item = document.createElement('button');
+          item.className = 'city-item';
+          item.innerHTML = `${esc(c.name)}<span class="adm">${esc(c.admin || c.country || '')}</span>`;
+          item.addEventListener('click', () => {
+            patchWidget(w.id, { options: { city: c.name, lat: c.lat, lon: c.lon } });
+            cur.textContent = `現在の都市: ${c.name}`;
+            results.innerHTML = '';
+            window.api.refreshWeather();
+          });
+          results.appendChild(item);
+        }
+      } catch (_) {
+        results.innerHTML = '<p class="note">検索に失敗しました</p>';
+      } finally {
+        btn.disabled = false;
       }
     };
     btn.addEventListener('click', doSearch);
@@ -2186,7 +2219,9 @@ async function renderThemes() {
 
 async function maybeShowWizard() {
   if (cfg.settings.onboarded) return;
-  if (!themesCache.length) themesCache = await window.api.listThemes();
+  try {
+    if (!themesCache.length) themesCache = await window.api.listThemes();
+  } catch (_) {}
   const wiz = $('#wizard');
   const grid = $('#wizard-themes');
   grid.innerHTML = '';
@@ -2214,6 +2249,13 @@ function syncAppearanceUI() {
   for (const b of document.querySelectorAll('#accent-swatches button')) {
     b.classList.toggle('on', b.dataset.accent === accent);
   }
+}
+
+function syncAppearanceFromCfg() {
+  const st = (cfg && cfg.settings) || {};
+  if (st.uiTheme) document.documentElement.dataset.theme = st.uiTheme;
+  if (st.uiAccent) document.documentElement.dataset.accent = st.uiAccent;
+  syncAppearanceUI();
 }
 
 function wireAppearance() {
@@ -2260,17 +2302,19 @@ function wireAppearance() {
 
 async function renderGeneral() {
   syncAppearanceUI();
-  const a = await window.api.getAutostart();
-  const chk = $('#autostart');
-  chk.checked = a.enabled;
-  chk.disabled = !a.supported;
-  $('#autostart-note').textContent = a.supported
-    ? 'サインイン時に壁紙が自動で表示されます (設定画面は開きません)。'
-    : '開発モードでは変更できません。ビルド版 (exe) で有効になります。';
-  chk.onchange = async () => {
-    const r = await window.api.setAutostart(chk.checked);
-    chk.checked = r.enabled;
-  };
+  try {
+    const a = await window.api.getAutostart();
+    const chk = $('#autostart');
+    chk.checked = a.enabled;
+    chk.disabled = !a.supported;
+    $('#autostart-note').textContent = a.supported
+      ? 'サインイン時に壁紙が自動で表示されます (設定画面は開きません)。'
+      : '開発モードでは変更できません。ビルド版 (exe) で有効になります。';
+    chk.onchange = async () => {
+      const r = await window.api.setAutostart(chk.checked);
+      chk.checked = r.enabled;
+    };
+  } catch (_) {}
 
   const pfs = $('#pause-fs');
   pfs.checked = cfg.settings.pauseOnFullscreen !== false;
@@ -2344,7 +2388,6 @@ async function renderGeneral() {
 
   renderSchedule();
   renderLayouts();   // 中で renderScenes() も呼ばれる
-  updateStatusText(await window.api.getUpdateStatus());
 
   const sel = $('#weather-interval');
   sel.value = String(cfg.settings.weatherIntervalMin || 30);
@@ -2352,12 +2395,16 @@ async function renderGeneral() {
 
   $('#btn-weather-refresh').onclick = async () => {
     $('#weather-status').textContent = '更新中…';
-    await window.api.refreshWeather();
+    try {
+      await window.api.refreshWeather();
+      updateWeatherStatus(await window.api.getWeather());
+    } catch (_) {}
   };
 
-  updateWeatherStatus(await window.api.getWeather());
   renderGfList();
-  $('#version').textContent = 'v' + await window.api.getVersion();
+  try { updateStatusText(await window.api.getUpdateStatus()); } catch (_) {}
+  try { updateWeatherStatus(await window.api.getWeather()); } catch (_) {}
+  try { $('#version').textContent = 'v' + await window.api.getVersion(); } catch (_) {}
 }
 
 // 他のアプリに取られているキーは、黙って効かないままだと理由が分からない。
@@ -2518,9 +2565,14 @@ function followIconTab() {
   if (!active) return;
   clearTimeout(icFollowTimer);
   const tick = () => {
-    // 編集中 (touch 直後) なら、その手が止まるまで待ってから 1 回だけ読む
+    // 編集中 (touch 直後) またはモード内に入力フォーカスがある間は、手が止まるまで待つ
     const wait = suppressUntil - Date.now();
     if (wait > 0) { icFollowTimer = setTimeout(tick, wait + 100); return; }
+    const ae = document.activeElement;
+    if (ae && active.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) {
+      icFollowTimer = setTimeout(tick, 600);
+      return;
+    }
     renderIconLayouts();
   };
   icFollowTimer = setTimeout(tick, 400);
@@ -2875,6 +2927,7 @@ function icItem(name, hideSet, onToggle) {
   pen.innerHTML = PEN_SVG;
   pen.onclick = (e) => {
     e.stopPropagation();
+    touch();
     const inp = document.createElement('input');
     inp.type = 'text';
     inp.className = 'ic-alias-in';
@@ -2955,19 +3008,29 @@ function appendConditionText(el, stateNow, trg) {
 // 「適用」の実処理。行の右列 (開かなくても押せるボタン) と、開いた中の
 // 「このモードを適用」ボタンの両方から呼ぶ (uicheck.js はそちらのボタンの
 // テキスト/クラスを見ているので、ボタン自体は残したまま中身だけ共有する)
+let applyingIconMode = false;
 async function applyIconModeNow(snap) {
-  const r = await window.api.restoreIcons(snap.name);
-  if (!r.ok) { icStatus(r.msg); return; }
-  let m = T('適用しました');
-  if (r.hidden) m += ' ・ ' + T('隠した: ') + r.hidden + T(' 個');
-  if (r.rescued) m += ' ・ ' + T('画面に無い保存位置だった {n} 個は前の場所へ').replace('{n}', r.rescued);
-  if (r.celled) m += ' ・ ' + T('行き先の分からない {n} 個は空きへ').replace('{n}', r.celled);
-  if (r.widgets) m += ' ・ ' + T('ウィジェット ') + r.widgets;
-  if (r.widgetsRestored) m += ' ・ ' + T('しまってあった ') + r.widgetsRestored + T(' 個を出しました');
-  icStatus(m);
-  cfg = await baseConfig();
-  renderWidgetList();
-  renderIconLayouts();
+  if (applyingIconMode) return;
+  applyingIconMode = true;
+  try {
+    const r = await window.api.restoreIcons(snap.name);
+    if (!r.ok) { icStatus(r.msg); return; }
+    let m = T('適用しました');
+    if (r.hidden) m += ' ・ ' + T('隠した: ') + r.hidden + T(' 個');
+    if (r.rescued) m += ' ・ ' + T('画面に無い保存位置だった {n} 個は前の場所へ').replace('{n}', r.rescued);
+    if (r.celled) m += ' ・ ' + T('行き先の分からない {n} 個は空きへ').replace('{n}', r.celled);
+    if (r.widgets) m += ' ・ ' + T('ウィジェット ') + r.widgets;
+    if (r.widgetsRestored) m += ' ・ ' + T('しまってあった ') + r.widgetsRestored + T(' 個を出しました');
+    icStatus(m);
+    if (r.turnedOff && r.turnedOff.length) {
+      toast(T('「{a}」をオンにしたので「{b}」をオフにしました').replace('{a}', snap.name).replace('{b}', r.turnedOff.join('」「')));
+    }
+    cfg = await baseConfig();
+    renderWidgetList();
+    renderIconLayouts();
+  } finally {
+    applyingIconMode = false;
+  }
 }
 
 // 1 モードぶんのカード
@@ -3090,6 +3153,8 @@ function icModeCard(snap, allNames) {
   };
   updateCounts();
   head.onclick = () => {
+    const ae = document.activeElement;
+    if (ae && card.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur();
     if (open) icOpenModes.delete(snap.name); else icOpenModes.add(snap.name);
     renderIconPicker();
   };
@@ -3223,12 +3288,14 @@ function icModeCard(snap, allNames) {
         else if (v === 'time') await window.api.setIconTrigger(snap.name, { type: 'time', from: (trg && trg.from) || '22:00', to: (trg && trg.to) || '06:00' });
         else await window.api.setIconTrigger(snap.name, { type: v });
       }
+      cfg = await baseConfig();
       renderIconLayouts();
     }));
   trRow.appendChild(mkCheck('壁紙も覚える', !!snap.hasWallpaper, async (v) => {
     touch();
     const r = await window.api.setIconWallpaper(snap.name, v);
     icStatus(r.ok ? (v ? T('いまの壁紙を覚えました') : T('壁紙を忘れました')) : r.msg);
+    cfg = await baseConfig();
     renderIconLayouts();
   }));
   body.appendChild(trRow);
@@ -3320,6 +3387,7 @@ function icModeCard(snap, allNames) {
       icOpenModes.delete(snap.name);
       icDraft.delete(snap.name);
       icWDraft.delete(snap.name);
+      cfg = await baseConfig();
       renderIconLayouts();
     }, 'danger'),
   );
@@ -3529,7 +3597,7 @@ async function renderIconLayouts() {
     capEl.textContent = cap > 0
       ? T('画面のすき間へ最大 ') + cap + T(' 個まで隠せます。隠したアイコンは削除されません。')
       : T('この画面構成では隠す場所がありません (モニタが画面いっぱいのため)。フォルダウィジェットで必要なものだけ並べる方法をおすすめします。');
-    capEl.style.color = cap > 0 ? '' : '#ffb27a';
+    capEl.style.color = cap > 0 ? '' : 'var(--warn)';
   }
   const snaps = res.saved || [];
   const auto = res.auto || null;
@@ -3589,14 +3657,17 @@ async function renderIconLayouts() {
 // 作成まわりは「一度だけ・描画の成否と無関係に」配線する。
 // 以前は renderIconLayouts の途中 (6 個の await の後) で配線していたため、
 // 手前のどれかが一度でも失敗するとボタンがハンドラ無しのまま永久に無反応だった。
+let creatingIconMode = false;
 async function createIconMode() {
+  if (creatingIconMode) return;
   const nameEl = $('#ic-name');
+  creatingIconMode = true;
   try {
-    const name = nameEl.value.trim();
+    const name = nameEl.value.trim().slice(0, 40);
     if (!name) { icStatus(T('名前を入れてください')); return; }
     // 既にある名前なら黙って上書きしない。saveIcons は元々「同じ名前なら上書き」の
     // 保存も兼ねているため (覚え直すボタンが使う)、ここで作成側だけ止める
-    if ((cfg.settings.iconLayouts || []).some(l => l.name === name)) {
+    if (name !== '復元前 (自動)' && (cfg.settings.iconLayouts || []).some(l => l.name === name)) {
       icStatus(T('その名前のモードは既にあります。開いて「今の並びを覚え直す」を使ってください。'));
       icOpenModes.add(name);
       renderIconLayouts();
@@ -3610,9 +3681,12 @@ async function createIconMode() {
     icDraft.delete(r.name);           // 同名事故がなくても、念のため古い下書きは残さない
     icWDraft.delete(r.name);
     icOpenModes.add(r.name);          // 作ったら開いた状態で出す
+    cfg = await baseConfig();
     renderIconLayouts();
   } catch (err) {
     icStatus(T('作成できませんでした: ') + ((err && err.message) || err));
+  } finally {
+    creatingIconMode = false;
   }
 }
 $('#ic-save').addEventListener('click', createIconMode);
@@ -3636,9 +3710,12 @@ $('#btn-import').addEventListener('click', async () => {
   $('#backup-status').textContent = r.msg;
   if (r.ok) {
     cfg = await baseConfig();
+    syncAppearanceFromCfg();
     renderWallpaperTab();
+    renderCustomBuilder();
     renderWidgetList();
     renderGeneral();
+    renderIconLayouts();
   }
 });
 
@@ -3685,11 +3762,11 @@ $('#btn-update-download').addEventListener('click', () => {
   $('#btn-update-download').style.display = 'none';
 });
 
-// 先行版を受け取るか
+// 先行版を受け取るか (main 側の setAllowPrerelease が確認を実行するため二重には呼ばない)
 $('#allow-prerelease').addEventListener('change', async (e) => {
   touch();
   await window.api.setSettings({ allowPrerelease: e.target.checked });
-  updateStatusText(await window.api.checkUpdate());
+  try { updateStatusText(await window.api.getUpdateStatus()); } catch (_) {}
 });
 
 // ---- 自動バックアップ ----
@@ -3699,10 +3776,13 @@ function backupWhen(ms) {
   return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+let backupGen = 0;
 async function renderBackups() {
   const list = $('#backup-list');
   if (!list) return;
+  const gen = ++backupGen;
   const items = await window.api.listBackups();
+  if (gen !== backupGen) return;
   list.innerHTML = '';
   if (!items.length) {
     const empty = document.createElement('p');
@@ -3732,9 +3812,12 @@ async function renderBackups() {
       $('#backup-status').textContent = r.msg;
       if (r.ok) {
         cfg = await baseConfig();
+        syncAppearanceFromCfg();
         renderWallpaperTab();
+        renderCustomBuilder();
         renderWidgetList();
         renderGeneral();
+        renderIconLayouts();
       }
       renderBackups();
     });
@@ -3804,15 +3887,20 @@ $('#gf-add').addEventListener('click', async () => {
   if (!name) return;
   status.textContent = `「${name}」をダウンロード中…`;
   $('#gf-add').disabled = true;
-  const r = await window.api.addGoogleFont(name);
-  $('#gf-add').disabled = false;
-  if (r.ok) {
-    status.textContent = `「${r.family}」を追加しました。フォント選択で G バッジ付きで表示されます。`;
-    inp.value = '';
-    cfg = await baseConfig();
-    renderGfList();
-  } else {
-    status.textContent = `追加できませんでした: ${r.msg}`;
+  try {
+    const r = await window.api.addGoogleFont(name);
+    if (r.ok) {
+      status.textContent = `「${r.family}」を追加しました。フォント選択で G バッジ付きで表示されます。`;
+      inp.value = '';
+      cfg = await baseConfig();
+      renderGfList();
+    } else {
+      status.textContent = `追加できませんでした: ${r.msg}`;
+    }
+  } catch (err) {
+    status.textContent = `追加できませんでした: ${(err && err.message) || err}`;
+  } finally {
+    $('#gf-add').disabled = false;
   }
 });
 $('#gf-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#gf-add').click(); });
@@ -3859,6 +3947,8 @@ async function refreshAll() {
     sysWall = env.systemWallpaper || '';
     if (env.osLocale) osLocale = env.osLocale;
     displays = await window.api.listDisplays();
+    if (wpTarget != null && wpTarget >= displays.length) wpTarget = null;
+    syncAppearanceFromCfg();
     // ここも 1 か所ずつ隔離する。読み直しの途中で転ぶと、下書きだけ捨てて
     // 描き直しは半分で止まる — 画面は生きているのに中身が古い、いちばん困る状態になる
     safeRender('wallpaper', () => renderWallpaperTab());
@@ -3901,6 +3991,7 @@ window.api.onConfig((env) => {
   sysWall = env.systemWallpaper || '';
   if (env.osLocale) osLocale = env.osLocale;
   if (env.brand) BRAND = env.brand;
+  syncAppearanceFromCfg();
   safeRender('wallpaper', () => renderWallpaperTab());
   safeRender('general', () => renderGeneral());
   if (Date.now() > suppressUntil) safeRender('widgets', () => renderWidgetList());

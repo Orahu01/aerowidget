@@ -2,6 +2,14 @@
 'use strict';
 
 let widget = null;
+let osLocale = 'ja';
+let appLang = 'auto';
+
+function en() {
+  if (appLang === 'en') return true;
+  if (appLang === 'ja') return false;
+  return !(osLocale || 'ja').toLowerCase().startsWith('ja');
+}
 
 const card = document.getElementById('card');
 const titleEl = document.getElementById('title');
@@ -83,7 +91,8 @@ async function render() {
 
   card.style.background = `rgba(13, 16, 22, ${o.bgOpacity ?? 0.55})`;
   card.style.color = widget.color || '#e8ecf4';
-  card.style.fontFamily = `"${widget.font}", "Segoe UI", "Yu Gothic UI", sans-serif`;
+  const safeFont = String(widget.font || '').replace(/["\\]/g, '');
+  card.style.fontFamily = `"${safeFont}", "Segoe UI", "Yu Gothic UI", sans-serif`;
   card.classList.toggle('round', circle);
   titleEl.textContent = o.title || '';
   titleEl.style.fontSize = Math.max(10, widget.size || 12) + 'px';
@@ -97,7 +106,7 @@ async function render() {
 
   const items = o.items || [];
   if (!items.length) {
-    grid.innerHTML = '<div class="empty-hint">設定画面から<br>アプリやリンクを追加</div>';
+    grid.innerHTML = `<div class="empty-hint">${en() ? 'Add apps or links<br>in Settings' : '設定画面から<br>アプリやリンクを追加'}</div>`;
     return;
   }
 
@@ -105,6 +114,9 @@ async function render() {
   if (circle) {
     placeCircle(items.length, icon, o.showLabels !== false);
     watchCircleBox();     // 窓のリサイズが後から来ても並べ直す
+  } else if (circleRO) {
+    circleRO.disconnect();
+    circleRO = null;
   }
 }
 
@@ -129,8 +141,8 @@ function placeCircle(n, icon, labels) {
   const btns = [...grid.querySelectorAll('.item')];
   const cell = Math.max(46, icon + (labels ? 30 : 10));
   const box = Math.min(grid.clientWidth, grid.clientHeight);
-  // ボタンの角 (半対角) まで円に収まる半径
-  const r = n <= 1 ? 0 : Math.max(0, box / 2 - cell * 0.71);
+  // ボタンの角 (半対角) まで円に収まる半径 (1件でもタイトルと重ならないよう外周に置く)
+  const r = n <= 0 ? 0 : Math.max(0, box / 2 - cell * 0.71);
   const cx = grid.clientWidth / 2;
   const cy = grid.clientHeight / 2;
   btns.forEach((b, i) => {
@@ -144,7 +156,8 @@ function placeCircle(n, icon, labels) {
 // エクスプローラーからの直接ドロップで追加できる (複数まとめて可)。
 // 追加は main が config に書き、その変更通知で render() が呼ばれて反映される
 document.body.addEventListener('dragover', (e) => {
-  if (![...e.dataTransfer.types].includes('Files')) return;
+  const types = [...(e.dataTransfer.types || [])];
+  if (!types.includes('Files') && !types.includes('text/uri-list') && !types.includes('text/plain')) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
   card.classList.add('dropping');
@@ -161,7 +174,11 @@ document.body.addEventListener('drop', async (e) => {
   const uri = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
   for (const line of String(uri || '').split(/\r?\n/)) {
     const t = line.trim();
-    if (/^https?:\/\//i.test(t)) add.push(t);
+    if (!t || t.startsWith('#')) continue;
+    try {
+      const u = new URL(t);
+      if (u.protocol === 'http:' || u.protocol === 'https:') add.push(u.href);
+    } catch (_) {}
   }
   if (add.length) await window.fw.addItems(add);
 });
@@ -174,14 +191,22 @@ async function injectFonts() {
 
 window.fw.onWidget((w) => { widget = w; render(); });
 window.fw.onConfig((env) => {
-  const w = (env.config.widgets || []).find(x => x.id === window.fw.id);
+  if (env.osLocale) osLocale = env.osLocale;
+  appLang = ((env.config || {}).settings || {}).language || 'auto';
+  const w = ((env.config || {}).widgets || []).find(x => x.id === window.fw.id);
   if (w) { widget = w; render(); }
 });
 window.fw.onFontsChanged(() => injectFonts());
 
 (async () => {
-  const st = await window.fw.getState();
-  widget = st.widget;
-  document.getElementById('gfonts').textContent = st.fontsCss || '';
-  render();
+  try {
+    const st = await window.fw.getState();
+    if (st) {
+      if (st.osLocale) osLocale = st.osLocale;
+      if (st.language) appLang = st.language;
+      widget = st.widget;
+      document.getElementById('gfonts').textContent = st.fontsCss || '';
+      render();
+    }
+  } catch (_) {}
 })();

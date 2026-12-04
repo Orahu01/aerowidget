@@ -16,6 +16,7 @@
   --acc-text: #ffffff;
   --acc-dim: rgba(15, 110, 99, 0.10);
   --danger: #c8434b;
+  --warn: #8a5417;
   --r: 8px;
   --r-lg: 12px;
   --r-pill: 999px;
@@ -45,6 +46,7 @@
   --wash: rgba(255, 255, 255, 0.055);
   --wash-soft: rgba(255, 255, 255, 0.035);
   --wash-strong: rgba(255, 255, 255, 0.09);
+  --warn: #e6b36a;
 }
 
 /* アクセント色 (設定 > この画面の見た目)。既定 (無指定 / teal) は :root のティールのまま */
@@ -192,7 +194,6 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
   color: var(--text);
   font-weight: 600;
   border-left-color: var(--acc);
-  padding-left: 8px;
   box-shadow: var(--shadow-card);
 }
 .nav-item.active .ic { color: var(--acc); }
@@ -201,13 +202,13 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
    ケースファンやキーボードの縁光と同じ考え方。太さや位置は普段の -acc の縁と揃える */
 :root[data-accent="argb"] .nav-item.active { border-left-color: transparent; }
 :root[data-accent="argb"] .nav-item.active::before {
-  content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 3px;
+  content: ''; position: absolute; left: -3px; top: 6px; bottom: 6px; width: 3px; border-radius: 3px;
   background: linear-gradient(180deg, #e6453a, #e8a53a, #d8d43c, #4bc46a, #3aa0e8, #8a5ce8, #d84fc0, #e6453a);
-  background-size: 100% 220%;
+  background-size: 100% 200%;
   animation: argb-flow-v 3s linear infinite;
 }
-@keyframes argb-flow-v { to { background-position: 0 -220%; } }
-@keyframes argb-flow-h { to { background-position: 0 0, -220% 0; } }
+@keyframes argb-flow-v { to { background-position: 0 -200%; } }
+@keyframes argb-flow-h { to { background-position: 0 0, -200% 0; } }
 @media (prefers-reduced-motion: reduce) {
   :root[data-accent="argb"] .nav-item.active::before,
   :root[data-accent="argb"] .btn.primary,
@@ -245,7 +246,7 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
   background:
     linear-gradient(var(--bg1), var(--bg1)) padding-box,
     linear-gradient(90deg, #e6453a, #e8a53a, #d8d43c, #4bc46a, #3aa0e8, #8a5ce8, #d84fc0, #e6453a) border-box;
-  background-size: 100% 100%, 220% 100%;
+  background-size: 100% 100%, 200% 100%;
   animation: argb-flow-h 3s linear infinite;
 }
 
@@ -268,12 +269,14 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 #content::-webkit-scrollbar { width: 9px; }
 #content::-webkit-scrollbar-thumb {
-  background: rgba(18, 28, 24, .16);
+  background: rgba(16, 17, 19, .18);
   border-radius: 5px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-#content::-webkit-scrollbar-thumb:hover { background: rgba(18, 28, 24, .28); background-clip: padding-box; }
+#content::-webkit-scrollbar-thumb:hover { background: rgba(16, 17, 19, .30); background-clip: padding-box; }
+:root[data-theme="dark"] #content::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); background-clip: padding-box; }
+:root[data-theme="dark"] #content::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .30); background-clip: padding-box; }
 
 .tab { display: none; max-width: 760px; }
 .tab.active { display: block; }
@@ -348,7 +351,7 @@ h2 {
   padding: 2px 0 10px;
 }
 .group > .foot-note { border-top: 1px solid var(--line); padding-top: 8px; }
-.group > .row:first-child + .foot-note,
+.group > .row:first-child + .foot-note:not(.warn),
 .group > .foot-note:first-child { border-top: none; }
 
 .hint { color: var(--dim); font-size: 12px; line-height: 1.7; }
@@ -466,6 +469,7 @@ input[type=color] {
 }
 .switch input:checked + .knob { background: var(--acc); border-color: transparent; }
 .switch input:checked + .knob::before { transform: translateX(16px); background: #fff; }
+.switch input:focus-visible + .knob { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 /* セグメント */
 .seg {
@@ -512,7 +516,7 @@ input[type=color] {
   background: conic-gradient(from 0deg, #e6453a, #e8a53a, #d8d43c, #4bc46a, #3aa0e8, #8a5ce8, #d84fc0, #e6453a);
   animation: argb-swatch-spin 3.5s linear infinite;
 }
-.accent-sw-argb.on::after { border-color: #fff; opacity: .8; }
+.accent-sw-argb.on::after { border-color: var(--text); opacity: .75; }
 @keyframes argb-swatch-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .accent-sw-argb { animation: none; } }
 
@@ -609,7 +613,7 @@ input[type=checkbox]:checked::after {
   color: var(--dim);
 }
 .preset-card .swatch .ic { width: 18px; height: 18px; }
-.preset-card:hover .swatch { border-color: rgba(255, 255, 255, 0.3); }
+.preset-card:hover .swatch { border-color: var(--line-strong); }
 .preset-card.selected .swatch {
   border: 2px solid var(--acc);
   box-shadow: 0 0 0 1px var(--bg0) inset;
@@ -659,7 +663,7 @@ input[type=checkbox]:checked::after {
   border: 1px solid var(--line-strong);
   cursor: pointer;
 }
-.saved-card:hover { border-color: rgba(255, 255, 255, 0.35); }
+.saved-card:hover { border-color: var(--line-strong); }
 .saved-card .del {
   position: absolute;
   top: 3px;
@@ -837,6 +841,7 @@ input[type=checkbox]:checked::after {
   white-space: nowrap;
 }
 .lhm-badge.on { color: #1c7a4c; background: rgba(28, 122, 76, .08); border-color: rgba(28, 122, 76, 0.35); }
+:root[data-theme="dark"] .lhm-badge.on { color: #67d49e; background: rgba(45, 168, 108, .14); border-color: rgba(103, 212, 158, 0.35); }
 
 /* スケジュール */
 .sched-prev {
@@ -898,7 +903,7 @@ input[type=checkbox]:checked::after {
   font-weight: 700;
   font-family: 'Segoe UI';
   color: var(--acc);
-  border: 1px solid rgba(15, 110, 99, 0.4);
+  border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent);
   border-radius: 4px;
   padding: 0.5px 4px;
   flex: none;
@@ -1088,7 +1093,8 @@ input[type="text"].bad {
   color: var(--dim); cursor: pointer; opacity: 0;
 }
 .ic-edit svg { width: 13px; height: 13px; }
-.ic-item:hover .ic-edit { opacity: 1; }
+.ic-item:hover .ic-edit,
+.ic-edit:focus-visible { opacity: 1; }
 .ic-edit:hover { background: var(--bg3); color: var(--text); }
 .ic-alias-in {
   flex: 1; min-width: 0; font-size: 12.5px;
@@ -1136,7 +1142,8 @@ input[type="text"].bad {
   color: var(--dim); cursor: pointer; opacity: 0;
 }
 .wc-pen svg { width: 13px; height: 13px; }
-.wc-head:hover .wc-pen { opacity: 1; }
+.wc-head:hover .wc-pen,
+.wc-pen:focus-visible { opacity: 1; }
 .wc-pen:hover { background: var(--bg2); color: var(--text); }
 .wc-name-in {
   min-width: 140px; font-size: 13px; font-weight: 600;
@@ -1160,6 +1167,7 @@ input[type="text"].bad {
   border-radius: var(--r);
   border-bottom-color: transparent;
 }
+.ic-mode.is-now .ic-mode-head:hover { background: var(--wash-strong); }
 /* 開いているときは、下の本文との境目が要る (閉じた行だけ縁を消す)。
    .ic-mode.open .ic-mode-head の border-bottom と同じ詳細度 (クラス3つ) だと
    ソース順で is-now 側が勝って区切り線が消えてしまうため、.open.is-now で
@@ -1172,11 +1180,12 @@ input[type="text"].bad {
   border-bottom-color: transparent;
   padding-left: 12px;
 }
+:root[data-accent="argb"] .ic-mode.is-now .ic-mode-head:hover { background: var(--wash-strong); }
 :root[data-accent="argb"] .ic-mode.open.is-now .ic-mode-head { border-bottom-color: var(--line); }
 :root[data-accent="argb"] .ic-mode.is-now .ic-mode-head::before {
   content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 3px;
   background: linear-gradient(180deg, #e6453a, #e8a53a, #d8d43c, #4bc46a, #3aa0e8, #8a5ce8, #d84fc0, #e6453a);
-  background-size: 100% 220%;
+  background-size: 100% 200%;
   animation: argb-flow-v 3s linear infinite;
 }
 
@@ -1195,11 +1204,15 @@ input[type="text"].bad {
 
 /* 自動整列の警告 */
 .foot-note.warn {
-  color: #8a5417;
+  color: var(--warn);
   border: 1px solid rgba(197, 130, 43, .35);
   border-radius: 8px;
   padding: 9px 12px;
   background: rgba(197, 130, 43, .09);
+}
+:root[data-theme="dark"] .foot-note.warn {
+  border-color: rgba(230, 179, 106, .35);
+  background: rgba(230, 179, 106, .10);
 }
 
 /* モードの並び替え (見出しをつまんで動かす) */

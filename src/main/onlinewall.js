@@ -1,9 +1,10 @@
+'use strict';
+
 // オンライン壁紙 (API キー不要のソースのみ):
 //  - bing:   Bing の「今日の画像」
 //  - picsum: Lorem Picsum のランダム写真
 // ダウンロードして userData に保存し、ローカル画像として表示する。
 const brand = require('../shared/brand');
-'use strict';
 
 const { app } = require('electron');
 const fs = require('fs');
@@ -13,8 +14,11 @@ const heartbeat = require('./heartbeat');
 
 const emitter = new EventEmitter();
 
+const ALLOWED_SOURCES = new Set(['bing', 'picsum']);
 let current = null;   // { source, file, fetchedAt }
 let wantSource = null;
+let wantHours = 24;
+let refreshGen = 0;
 
 function dir() {
   const d = path.join(app.getPath('userData'), 'online');
@@ -46,16 +50,21 @@ async function imageUrlFor(source) {
 }
 
 async function refresh(source) {
+  if (!ALLOWED_SOURCES.has(source)) return;
+  const gen = ++refreshGen;
+  const file = path.join(dir(), source + '.jpg');
   try {
     const buf = await fetchBuf(await imageUrlFor(source));
+    if (gen !== refreshGen || (wantSource && wantSource !== source)) return;
     if (buf.length < 10000) throw new Error('too small');
-    const file = path.join(dir(), source + '.jpg');
-    fs.writeFileSync(file, buf);
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, file);
     current = { source, file, fetchedAt: Date.now() };
     emitter.emit('update', current);
   } catch (e) {
+    if (gen !== refreshGen || (wantSource && wantSource !== source)) return;
     // 失敗時: 既存ファイルがあればそれを使い続ける
-    const file = path.join(dir(), source + '.jpg');
     if (fs.existsSync(file) && (!current || current.source !== source)) {
       current = { source, file, fetchedAt: 0 };
       emitter.emit('update', current);
@@ -65,12 +74,17 @@ async function refresh(source) {
 
 // 使用中のオンライン壁紙ソース (なければ null) を伝える
 function sync(source, refreshHours) {
-  if (source === wantSource) return;
-  wantSource = source;
-  if (source) {
-    heartbeat.register('onlinewall', Math.max(1, refreshHours || 24) * 3600 * 1000, () => refresh(wantSource));
-    refresh(source);
+  const src = ALLOWED_SOURCES.has(source) ? source : null;
+  const hours = Math.max(1, refreshHours || 24);
+  if (src === wantSource && hours === wantHours) return;
+  const sourceChanged = src !== wantSource;
+  wantSource = src;
+  wantHours = hours;
+  if (src) {
+    heartbeat.register('onlinewall', hours * 3600 * 1000, () => refresh(wantSource));
+    if (sourceChanged) refresh(src);
   } else {
+    refreshGen++;
     heartbeat.unregister('onlinewall');
   }
 }
