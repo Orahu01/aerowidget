@@ -1060,9 +1060,8 @@ function syncServices() {
   }
 
   // 隠すアイコンのあるモードが当たっている間だけ、逃げ戻り監視を回す
-  const curMode = (c.settings.iconLayouts || []).find(l => l.name === c.settings.currentIconMode);
-  if (curMode && (curMode.hidden || []).length) {
-    heartbeat.register('iconguard', 5000, iconGuardTick);
+  if (activeHiddenIcons(c.settings).length) {
+    heartbeat.register('iconguard', 2000, iconGuardTick);
   } else {
     heartbeat.unregister('iconguard');
   }
@@ -3185,7 +3184,7 @@ function iconGuardTick() {
     iconGuardRepeat = key === iconGuardLastSet ? iconGuardRepeat + 1 : 0;
     iconGuardLastSet = key;
     if (iconGuardRepeat >= 3) {
-      iconGuardBackoffUntil = Date.now() + 60000;
+      iconGuardBackoffUntil = Date.now() + 15000;
       iconGuardRepeat = 0;
       return;
     }

@@ -53,6 +53,7 @@ const LVM_FIRST = 0x1000;
 const LVM_GETITEMCOUNT = LVM_FIRST + 4;
 const LVM_GETITEMPOSITION = LVM_FIRST + 16;
 const LVM_SETITEMPOSITION = LVM_FIRST + 15;
+const LVM_GETITEMSPACING = LVM_FIRST + 51;
 const LVM_GETITEMTEXTW = LVM_FIRST + 115;
 const PROCESS_VM = 0x0008 | 0x0010 | 0x0020;  // OPERATION | READ | WRITE
 const MEM = 0x1000 | 0x2000, RELEASE = 0x8000, PAGE_RW = 0x04;
@@ -163,8 +164,78 @@ function homeToCurrent(h, cur, isOff) {
   return isOff(cur.x + x, cur.y + y) ? null : { x, y };
 }
 
-const STEP_X = 130, STEP_Y = 126;   // アイコン間隔よりわずかに広く取る
+const STEP_X = 130, STEP_Y = 126;   // フォールバック用の規定アイコン間隔
 const cellKey = (x, y) => Math.round(x / STEP_X) + ',' + Math.round(y / STEP_Y);
+
+function readItemSpacing(lv) {
+  if (!lv) return null;
+  const sp = num(SendMessageW(lv, LVM_GETITEMSPACING, 0, 0));
+  const dx = sp & 0xFFFF;
+  const dy = (sp >>> 16) & 0xFFFF;
+  return (dx >= 60 && dx <= 240 && dy >= 60 && dy <= 240) ? { dx, dy } : null;
+}
+
+// 座標群の多数派から Explorer の実アイコン間隔と格子位相 (startX/startY) を割り出す
+function detectAxis(vals, fallback) {
+  if (!vals.length) return { step: fallback, start: 0 };
+  const uniq = [...new Set(vals.map(v => v | 0))].sort((a, b) => a - b);
+  const candSet = new Set([fallback]);
+  const adjCount = new Map();
+  for (let i = 0; i < uniq.length; i++) {
+    if (i + 1 < uniq.length) {
+      const ad = uniq[i + 1] - uniq[i];
+      if (ad >= 60 && ad <= 240) adjCount.set(ad, (adjCount.get(ad) || 0) + 1);
+    }
+    for (let j = i + 1; j < uniq.length; j++) {
+      const d = uniq[j] - uniq[i];
+      if (d > 240) break;
+      if (d >= 60) candSet.add(d);
+    }
+  }
+  let best = { step: fallback, start: 0, aligned: -1, adj: -1 };
+  for (const d of candSet) {
+    const freq = new Map();
+    let bestMod = 0, bestCount = 0;
+    for (const v of vals) {
+      const r = (((v | 0) % d) + d) % d;
+      const c = (freq.get(r) || 0) + 1;
+      freq.set(r, c);
+      if (c > bestCount) { bestCount = c; bestMod = r; }
+    }
+    const adj = adjCount.get(d) || 0;
+    const better = bestCount > best.aligned
+      || (bestCount === best.aligned && d === fallback && best.step !== fallback)
+      || (bestCount === best.aligned && adj > best.adj)
+      || (bestCount === best.aligned && adj === best.adj && best.step !== fallback && d < best.step);
+    if (better) best = { step: d, start: bestMod, aligned: bestCount, adj };
+  }
+  return { step: best.step, start: best.start };
+}
+
+function detectGrid(rows, fallbackDx = STEP_X, fallbackDy = STEP_Y) {
+  if (!Array.isArray(rows) || !rows.length) {
+    return { dx: fallbackDx, dy: fallbackDy, startX: 0, startY: 0 };
+  }
+  const ax = detectAxis(rows.map(r => r.x), fallbackDx);
+  const ay = detectAxis(rows.map(r => r.y), fallbackDy);
+  return { dx: ax.step, dy: ay.step, startX: ax.start, startY: ay.start };
+}
+
+// アイコン1セル分の四隅すべてが画面外なら完全に隠れている
+function isCellOffScreen(lx, ly, ox, oy, dx = STEP_X, dy = STEP_Y, offFn = isOffScreen) {
+  const w = Math.max(1, dx | 0), h = Math.max(1, dy | 0);
+  return offFn(ox + lx, oy + ly)
+    && offFn(ox + lx + w - 1, oy + ly)
+    && offFn(ox + lx, oy + ly + h - 1)
+    && offFn(ox + lx + w - 1, oy + ly + h - 1);
+}
+
+function visibleRowsGrid(rows, ox, oy, lv = null) {
+  const targetLv = lv || findListView();
+  const sp = readItemSpacing(targetLv);
+  const vis = (rows || []).filter(c => !isOffScreen(ox + c.x, oy + c.y));
+  return detectGrid(vis.length >= 2 ? vis : rows, sp ? sp.dx : STEP_X, sp ? sp.dy : STEP_Y);
+}
 
 // 画面に映る空きセルを集める。taken は cellKey の Set。
 // 仮想画面の左上から詰めると、モニタを左や上に並べている環境では
@@ -209,7 +280,7 @@ function freeVisibleCells(limit, taken) {
 //   env         : { origin:{x,y}, isOff(sx,sy), slots(n), freeCells(n, taken) }
 //   stayOff     : [{name,x,y}] 既に退避スロットにいる動かないアイコン (スロット衝突回避用)
 // 戻り値 { moves:[{name,x,y}], parked:[{name,x,y}], rescued, celled }
-function planMoves(want, hide, savedOrigin, home, stay, env, stayOff = []) {
+function planMoves(want, hide, savedOrigin, home, stay, env, stayOff = [], grid = null) {
   const cur = env.origin;
   const { dx, dy } = originDelta(savedOrigin, cur);
   const homeAt = (name) => homeToCurrent(home && home[name], cur, env.isOff);
@@ -242,9 +313,13 @@ function planMoves(want, hide, savedOrigin, home, stay, env, stayOff = []) {
   });
 
   const parked = [];
-  const occupiedOff = new Set((stayOff || []).map(c => cellKey(c.x, c.y)));
-  const rawSlots = env.slots(hideSet.size + occupiedOff.size) || [];
-  const freeSlots = rawSlots.filter(slot => !occupiedOff.has(cellKey(slot.x, slot.y)));
+  const gx = (grid && grid.dx) || STEP_X;
+  const gy = (grid && grid.dy) || STEP_Y;
+  const offList = stayOff || [];
+  // cellKey の固定丸めではスナップ後座標とズレて衝突を見落とすため、実距離で判定する
+  const collidesOff = (slot) => offList.some(c => Math.abs(c.x - slot.x) < gx * 0.75 && Math.abs(c.y - slot.y) < gy * 0.75);
+  const rawSlots = env.slots(hideSet.size + offList.length) || [];
+  const freeSlots = rawSlots.filter(slot => !collidesOff(slot));
   let si = 0;
   for (const name of hideSet) {
     const slot = freeSlots[si];
@@ -275,29 +350,36 @@ function unparkRows(rows, savedOrigin, home) {
 // 退避先 (listview 座標) の一覧を作る。
 // listview の原点は仮想画面の原点と一致するので、そのままオフセットできる。
 // 見つからなければ空配列 = この環境では隠せない。
-function parkingSlots(limit = 64) {
-  const ox = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const oy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  const vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-  const vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  const stepX = STEP_X, stepY = STEP_Y;
-  const out = [];
-  for (let ly = 0; ly < vh && out.length < limit; ly += stepY) {
-    for (let lx = 0; lx < vw && out.length < limit; lx += stepX) {
-      // セルの四隅が全部死角なら安全に隠せる
-      const corners = [
-        [lx, ly], [lx + stepX - 1, ly],
-        [lx, ly + stepY - 1], [lx + stepX - 1, ly + stepY - 1],
-      ];
-      if (corners.every(([cx, cy]) => isOffScreen(ox + cx, oy + cy))) out.push({ x: lx, y: ly });
+function parkingSlots(limit = 64, grid = null, offFn = isOffScreen, box = null) {
+  const ox = box ? box.ox : GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const oy = box ? box.oy : GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const vw = box ? box.vw : GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  const vh = box ? box.vh : GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  const stepX = (grid && grid.dx) || STEP_X;
+  const stepY = (grid && grid.dy) || STEP_Y;
+  const sx0 = (grid && Number.isFinite(grid.startX)) ? (((grid.startX % stepX) + stepX) % stepX) : 0;
+  const sy0 = (grid && Number.isFinite(grid.startY)) ? (((grid.startY % stepY) + stepY) % stepY) : 0;
+
+  const scan = (startX, startY) => {
+    const out = [];
+    for (let ly = startY; ly + stepY <= vh && out.length < limit; ly += stepY) {
+      for (let lx = startX; lx + stepX <= vw && out.length < limit; lx += stepX) {
+        if (isCellOffScreen(lx, ly, ox, oy, stepX, stepY, offFn)) out.push({ x: lx, y: ly });
+      }
     }
-  }
-  return out;
+    return out;
+  };
+  const aligned = scan(sx0, sy0);
+  return (aligned.length || (sx0 === 0 && sy0 === 0)) ? aligned : scan(0, 0);
 }
 
 // この環境で隠せるか (死角がいくつあるか)
 function hideCapacity() {
-  return parkingSlots(200).length;
+  const all = list();
+  if (!all) return parkingSlots(200).length;
+  const ox = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const oy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  return parkingSlots(200, visibleRowsGrid(all, ox, oy)).length;
 }
 
 // 全アイコンの {name, x, y} を返す (読むだけ)。取れなければ null
@@ -349,15 +431,16 @@ function apply(saved, hidden = [], opts = {}) {
     // 計画: スナップに無い現存アイコンは動かさないので、そのセルは避ける
     const known = new Set([...want.map(w => w.name), ...hide]);
     const o = origin();
-    const stay = current.filter(c => !known.has(c.name) && !isOffScreen(o.x + c.x, o.y + c.y));
-    const stayOff = current.filter(c => !known.has(c.name) && isOffScreen(o.x + c.x, o.y + c.y));
+    const grid = visibleRowsGrid(current, o.x, o.y, s.lv);
+    const stay = current.filter(c => !known.has(c.name) && !isCellOffScreen(c.x, c.y, o.x, o.y, grid.dx, grid.dy));
+    const stayOff = current.filter(c => !known.has(c.name) && isCellOffScreen(c.x, c.y, o.x, o.y, grid.dx, grid.dy));
     const env = {
       origin: o,
       isOff: isOffScreen,
-      slots: (n) => parkingSlots(n),
+      slots: (n) => parkingSlots(n, grid),
       freeCells: (n, taken) => freeVisibleCells(n, taken),
     };
-    const plan = planMoves(want, hide, opts.origin, opts.home, stay, env, stayOff);
+    const plan = planMoves(want, hide, opts.origin, opts.home, stay, env, stayOff, grid);
 
     // 隠すアイコンを先に退避して画面内のセルを空けてから、残りを目標位置へ配置する
     let moved = 0, skipped = 0, hid = 0;
@@ -398,23 +481,25 @@ function apply(saved, hidden = [], opts = {}) {
   }
 }
 
-// いま画面に見えているアイコンだけ {name,x,y} で返す。
-// 「最後に見えていた位置」を記録するために使う (隠す前の住所)。
-function visibleList() {
-  const all = list();
-  if (!all) return null;
+function partitionVisible(rows) {
   const ox = GetSystemMetrics(SM_XVIRTUALSCREEN);
   const oy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  return all.filter(i => !isOffScreen(ox + i.x, oy + i.y));
+  const grid = visibleRowsGrid(rows, ox, oy);
+  const isHidden = (i) => isCellOffScreen(i.x, i.y, ox, oy, grid.dx, grid.dy);
+  return { visible: rows.filter(i => !isHidden(i)), hidden: rows.filter(isHidden) };
 }
 
-// いま画面外 (どのモニタにも映らない位置) にいるアイコン
+// いま画面に見えているアイコン (一部でもモニタにはみ出したものを含む) を {name,x,y} で返す。
+// 「最後に見えていた位置」の記録と逃げ戻り検知の両方に使う。
+function visibleList() {
+  const all = list();
+  return all ? partitionVisible(all).visible : null;
+}
+
+// いま画面外 (セル四隅すべてがどのモニタにも映らない位置) にいるアイコン
 function strandedNames() {
   const all = list();
-  if (!all) return null;
-  const ox = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const oy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  return all.filter(i => isOffScreen(ox + i.x, oy + i.y)).map(i => i.name);
+  return all ? partitionVisible(all).hidden.map(i => i.name) : null;
 }
 
 // 画面外のアイコンを全部、見える場所へ並べ直す。
@@ -502,4 +587,5 @@ function available() {
 
 module.exports = {
   list, apply, available, hideCapacity, parkingSlots, strandedNames, showAll, visibleList,
-  origin, originDelta, homeToCurrent, autoArrange, planMoves, unparkRows, freeVisibleCells };
+  origin, originDelta, homeToCurrent, autoArrange, planMoves, unparkRows, freeVisibleCells,
+  detectGrid, isCellOffScreen };

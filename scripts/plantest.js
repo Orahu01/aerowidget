@@ -231,5 +231,70 @@ function mkEnv(origin) {
     plan.parked, [{ name: 'Z', x: 1130, y: 0 }]);
 }
 
+// ================================================================
+// 15. 実グリッド検出 (detectGrid): 102x98 グリッド + 外れ値 1 個でも位相まで復元できる
+{
+  const rows = [
+    { name: 'A', x: 1467, y: 363 },
+    { name: 'B', x: 1467, y: 461 },
+    { name: 'C', x: 1569, y: 363 },
+    { name: 'D', x: 1569, y: 461 },
+    { name: 'E', x: 1773, y: 559 },
+    { name: 'Outlier', x: 1500, y: 400 },
+  ];
+  eq('実グリッド検出: dx/dy と開始位相を検出する',
+    icons.detectGrid(rows), { dx: 102, dy: 98, startX: 39, startY: 69 });
+}
+
+// ================================================================
+// 16. 3モニタ構成の退避スロット: 仮想画面外へはみ出さず y=0 ではなく実グリッド (69) に乗る
+{
+  const mons = [
+    { l: -1440, t: -361, r: 0, b: 2199 },
+    { l: 0, t: 0, r: 2560, b: 1440 },
+    { l: 327, t: 1440, r: 2247, b: 2640 },
+  ];
+  const offFn = (sx, sy) => !mons.some(m => sx >= m.l && sx < m.r && sy >= m.t && sy < m.b);
+  const grid = { dx: 102, dy: 98, startX: 39, startY: 69 };
+  const box = { ox: -1440, oy: -361, vw: 4000, vh: 3001 };
+  const slots = icons.parkingSlots(200, grid, offFn, box);
+  eq('3モニタ退避スロット: 最初のスロットが実グリッド (1467, 69)', slots[0], { x: 1467, y: 69 });
+  eq('3モニタ退避スロット: 全スロットが仮想画面内に収まり四隅も死角',
+    slots.every(s => s.x >= 0 && s.y >= 0 && s.x + 102 <= 4000 && s.y + 98 <= 3001
+      && icons.isCellOffScreen(s.x, s.y, box.ox, box.oy, 102, 98, offFn)),
+    true);
+}
+
+// ================================================================
+// 17. スナップ座標での退避衝突回避: cellKey 境界跨ぎでも近接スロットをスキップする
+{
+  const env = {
+    origin: { x: -1440, y: -361 },
+    isOff: (sx, sy) => sy < 0,
+    slots: () => [
+      { x: 1560, y: 0 },
+      { x: 1569, y: 69 },
+      { x: 1671, y: 69 },
+    ],
+    freeCells: () => [],
+  };
+  const stayOff = [{ name: 'SnappedHidden', x: 1569, y: 69 }];
+  const plan = icons.planMoves([], ['Escaped'], env.origin, {}, [], env, stayOff, { dx: 102, dy: 98, startX: 39, startY: 69 });
+  eq('スナップ座標の近接衝突回避: 既退避セル (1569,69) と重なる枠を避けて (1671,69) を選ぶ',
+    plan.parked, [{ name: 'Escaped', x: 1671, y: 69 }]);
+}
+
+// ================================================================
+// 18. 4隅判定 (isCellOffScreen): 左上は死角でも下端がモニタへ1pxでもはみ出していれば表示扱い
+{
+  const isOff = (sx, sy) => !(sx >= 0 && sx < 2560 && sy >= 0 && sy < 1440);
+  // ox=-1440, oy=-361, lx=1500, ly=265 -> sx=60, sy=-96, 下端 sy+97=+1 (画面内)
+  eq('4隅判定: モニタ上端へはみ出したセルは完全画面外ではない',
+    icons.isCellOffScreen(1500, 265, -1440, -361, 102, 98, isOff), false);
+  // ly=69 -> sx=60, sy=-292, 下端 sy+97=-195 (完全画面外)
+  eq('4隅判定: セル全体が死角なら完全画面外',
+    icons.isCellOffScreen(1500, 69, -1440, -361, 102, 98, isOff), true);
+}
+
 console.log(fail ? `\n${fail} 件失敗 / ${pass + fail} 件` : `全 ${pass} 件 PASS`);
 process.exit(fail ? 1 : 0);
